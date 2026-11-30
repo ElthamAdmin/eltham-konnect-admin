@@ -405,13 +405,78 @@ function Manifests() {
     </div>
   );
 
-  const renderActions = (manifest) => {
+  const downloadManifest = (manifest) => {
+  const trackingNumbers = manifest.packages || [];
+  const packageCount = manifest.packageCount ?? trackingNumbers.length;
+  const forwarderReference =
+    manifest.manifestCode || manifest.externalManifestId || "";
+
+  const rows = [
+    [
+      "EKOS Manifest Number",
+      "Forwarder Manifest or Shipment Number",
+      "AWB",
+      "Flight Date",
+      "EKOS Record Date",
+      "Package Count",
+      "Tracking Number",
+      "Customer Name",
+    ],
+  ];
+
+  const manifestDetails = [
+    manifest.manifestNumber,
+    forwarderReference,
+    manifest.awbNumber,
+    manifest.flightDate ? formatDate(manifest.flightDate) : "",
+    manifest.createdAt ? formatDate(manifest.createdAt) : "",
+    packageCount,
+  ];
+
+  for (const tracking of trackingNumbers) {
+    const pkg = packageMap[tracking];
+    const customerName =
+      pkg?.customerName?.trim() ||
+      pkg?.customer?.name?.trim() ||
+      "Customer name unavailable";
+
+    rows.push([...manifestDetails, tracking, customerName]);
+  }
+
+  if (trackingNumbers.length === 0) {
+    rows.push([...manifestDetails, "", ""]);
+  }
+
+  const escapeCsvCell = (value) => {
+    const text = String(value ?? "");
+    const safeText = /^[\s]*[=+\-@]|^[\t\r\n]/.test(text)
+      ? `'${text}`
+      : text;
+    return `"${safeText.replace(/"/g, '""')}"`;
+  };
+
+  const csv = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
+  const file = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  const reference = forwarderReference || manifest.manifestNumber || "export";
+
+  link.href = url;
+  link.download = `manifest-${String(reference).replace(/[^a-zA-Z0-9_-]/g, "-")}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+const renderActions = (manifest) => {
     const isCreated = manifest.status === "Created";
     const isInTransit = manifest.status === "In Transit";
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
-        {actionButton("Edit", () => editManifest(manifest), "#334155", !isCreated)}
+        {actionButton("Download Manifest", () => downloadManifest(manifest), ROYAL_BLUE, false)}
+{actionButton("Edit", () => editManifest(manifest), "#334155", !isCreated)}
         {actionButton("Add Package", () => openAddPackage(manifest.manifestNumber), ROYAL_BLUE, !isCreated)}
         {actionButton(
           "Remove Package",
