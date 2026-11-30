@@ -3,7 +3,11 @@ import api from "../api";
 
 function MarketplaceOrders() {
   const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(true);
+  const [receivingAccounts, setReceivingAccounts] = useState([]);
+  const [paymentOrderNumber, setPaymentOrderNumber] = useState("");
+  const [receivingAccountNumber, setReceivingAccountNumber] = useState("");
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   const ROYAL_BLUE = "#0B3D91";
   const WHITE = "#ffffff";
@@ -23,11 +27,22 @@ function MarketplaceOrders() {
     }
   };
 
-  const updateStatus = async (orderNumber, status) => {
+    const updateStatus = async (orderNumber, status, accountNumber) => {
+    if (updatingStatus) return;
+
     try {
-      const res = await api.put(`/api/marketplace-orders/${orderNumber}/status`, {
-        status,
-      });
+      setUpdatingStatus(true);
+
+      const payload = { status };
+
+      if (accountNumber) {
+        payload.receivingAccountNumber = accountNumber;
+      }
+
+      const res = await api.put(
+        `/api/marketplace-orders/${encodeURIComponent(orderNumber)}/status`,
+        payload
+      );
 
       setOrders((prev) =>
         prev.map((order) =>
@@ -35,9 +50,29 @@ function MarketplaceOrders() {
         )
       );
 
+      setPaymentOrderNumber("");
+      setReceivingAccountNumber("");
       alert("Order status updated.");
     } catch (error) {
       alert(error?.response?.data?.message || "Could not update order status.");
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const chooseStatus = async (order, status) => {
+    if (status !== "Paid" || order.paymentPosted) {
+      await updateStatus(order.orderNumber, status);
+      return;
+    }
+
+    try {
+      const res = await api.get("/api/marketplace-orders/receiving-accounts");
+      setReceivingAccounts(res.data.data || []);
+      setReceivingAccountNumber("");
+      setPaymentOrderNumber(order.orderNumber);
+    } catch (error) {
+      alert(error?.response?.data?.message || "Could not load receiving accounts.");
     }
   };
 
@@ -111,7 +146,8 @@ function MarketplaceOrders() {
 
                   <select
                     value={order.status}
-                    onChange={(e) => updateStatus(order.orderNumber, e.target.value)}
+                                        onChange={(e) => chooseStatus(order, e.target.value)}
+                    disabled={updatingStatus}
                     style={{
                       marginTop: "10px",
                       padding: "9px",
@@ -129,7 +165,53 @@ function MarketplaceOrders() {
 <option value="Out For Delivery">Out For Delivery</option>
 <option value="Completed">Completed</option>
 <option value="Cancelled">Cancelled</option>
-                  </select>
+                                    </select>
+
+                  {paymentOrderNumber === order.orderNumber && (
+                    <div style={{ display: "grid", gap: "8px", marginTop: "10px" }}>
+                      <label>
+                        Received into
+                        <select
+                          value={receivingAccountNumber}
+                          disabled={updatingStatus}
+                          onChange={(e) => setReceivingAccountNumber(e.target.value)}
+                        >
+                          <option value="">Select receiving account</option>
+                          {receivingAccounts.map((account) => (
+                            <option
+                              key={account.accountNumber}
+                              value={account.accountNumber}
+                            >
+                              {account.accountName}
+                              {account.branch ? ` — ${account.branch}` : ""}
+                              {" · "}{account.accountNumber.slice(-6)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={updatingStatus || !receivingAccountNumber}
+                        onClick={() =>
+                          updateStatus(order.orderNumber, "Paid", receivingAccountNumber)
+                        }
+                      >
+                        Confirm payment
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={updatingStatus}
+                        onClick={() => {
+                          setPaymentOrderNumber("");
+                          setReceivingAccountNumber("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
 
                   <button
   onClick={() => generateInvoice(order.orderNumber)}
