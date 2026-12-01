@@ -262,6 +262,24 @@ function Manifests() {
     );
   };
 
+    const recordForwarderPickup = async (manifest) => {
+    if (actionInFlight.current) return;
+
+    const value = window.prompt(
+      `Enter the actual forwarder pickup date for ${manifest.manifestNumber} (YYYY-MM-DD). ` +
+        "Confirm that all packages on this manifest were collected together.",
+      manifest.forwarderPickupDate || ""
+    );
+
+    if (value === null || !value.trim()) return;
+
+    await runManifestAction(() =>
+      api.put(`${manifestPath(manifest.manifestNumber)}/forwarder-pickup`, {
+        pickupDate: value.trim(),
+      })
+    );
+  };
+
   const formatDate = (value) => {
     if (!value) return "";
     return new Date(value).toLocaleDateString();
@@ -499,6 +517,15 @@ const renderActions = (manifest) => {
         )}
         {actionButton("Depart", () => departManifest(manifest.manifestNumber), "#f59e0b", !isCreated)}
         {actionButton("Arrive Jamaica", () => arriveManifest(manifest.manifestNumber), "#16a34a", !isInTransit)}
+{["Arrived Jamaica", "Completed"].includes(manifest.status) &&
+  actionButton(
+    manifest.forwarderPickupDate
+      ? `Edit Pickup Date (${manifest.forwarderPickupDate})`
+      : "Record Forwarder Pickup",
+    () => recordForwarderPickup(manifest),
+    ROYAL_BLUE,
+    !(manifest.packages || []).length
+  )}
         {actionButton("Delete", () => deleteManifest(manifest.manifestNumber), "#dc2626", !isCreated)}
       </div>
     );
