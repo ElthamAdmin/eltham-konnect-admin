@@ -1664,6 +1664,36 @@ const generateSelectedInvoice = async () => {
                           Mark Paid
                         </button>
 
+                                                {inv.firstSentAt ? (
+                          <span>
+                            Sent {new Date(inv.firstSentAt).toLocaleDateString("en-JM", {
+                              timeZone: "America/Jamaica",
+                            })}
+                          </span>
+                        ) : ["Unpaid", "Partially Paid", "Paid"].includes(inv.status) && (
+                          <button
+                            type="button"
+                            style={actionButtonStyle}
+                            onClick={async () => {
+                              if (!window.confirm(`Confirm ${inv.invoiceNumber} was sent to the customer today?`)) return;
+
+                              try {
+                                await api.put(
+                                  `/api/invoices/${encodeURIComponent(inv.invoiceNumber)}/mark-sent`
+                                );
+                                window.location.reload();
+                              } catch (error) {
+                                window.alert(
+                                  error.response?.data?.message ||
+                                  "Could not record that the invoice was sent."
+                                );
+                              }
+                            }}
+                          >
+                            Mark Sent
+                          </button>
+                        )}
+
                         <button
                           onClick={() => downloadInvoicePdf(inv)}
                           style={{
