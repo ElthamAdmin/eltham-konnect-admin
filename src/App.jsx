@@ -54,6 +54,7 @@ import FixedAssets from "./pages/FixedAssets";
 import TaxCenter from "./pages/TaxCenter";
 import Budgeting from "./pages/Budgeting";
 import FinancialExports from "./pages/FinancialExports";
+import OperationsReports from "./pages/OperationsReports";
 import AccountingPeriods from "./pages/AccountingPeriods";
 import FiscalYears from "./pages/FiscalYears";
 import CorporateProfile from "./pages/CorporateProfile";
@@ -217,6 +218,7 @@ useEffect(() => {
   { label: "Tax Center", path: "/tax-center", show: can("finance") },
   { label: "Budgeting", path: "/budgeting", show: can("finance") },
   { label: "Exports", path: "/financial-exports", show: can("finance") },
+  { label: "Operations Reports", path: "/operations-reports", show: can("operationsReports") },
   { label: "Accounting Periods", path: "/accounting-periods", show: can("finance") },
   { label: "Fiscal Years", path: "/fiscal-years", show: can("finance") },
   { label: "Limited Liability Setup", path: "/corporate-profile", show: can("finance") },
@@ -584,7 +586,8 @@ const subNavItemStyle = (active) => ({
       <Route path="/fixed-assets" element={can("finance") ? <FixedAssets /> : <Navigate to="/" replace />} />
       <Route path="/tax-center" element={can("finance") ? <TaxCenter /> : <Navigate to="/" replace />} />
       <Route path="/budgeting" element={can("finance") ? <Budgeting /> : <Navigate to="/" replace />} />
-      <Route path="/financial-exports" element={can("finance") ? <FinancialExports /> : <Navigate to="/" replace />} />
+            <Route path="/financial-exports" element={can("finance") ? <FinancialExports /> : <Navigate to="/" replace />} />
+      <Route path="/operations-reports" element={can("operationsReports") ? <OperationsReports /> : <Navigate to="/" replace />} />
       <Route path="/accounting-periods" element={can("finance") ? <AccountingPeriods /> : <Navigate to="/" replace />} />
       <Route path="/fiscal-years" element={can("finance") ? <FiscalYears /> : <Navigate to="/" replace />} />
       <Route path="/corporate-profile" element={can("finance") ? <CorporateProfile /> : <Navigate to="/" replace />} />
