@@ -407,7 +407,6 @@ function Manifests() {
 
   const downloadManifest = async (manifest) => {
   const trackingNumbers = manifest.packages || [];
-  const packageCount = manifest.packageCount ?? trackingNumbers.length;
   const forwarderReference =
     manifest.manifestCode || manifest.externalManifestId || "";
 
@@ -430,8 +429,7 @@ function Manifests() {
     manifest.awbNumber,
     manifest.flightDate ? formatDate(manifest.flightDate) : "",
     manifest.createdAt ? formatDate(manifest.createdAt) : "",
-    packageCount,
-  ];
+      ];
 
   for (const tracking of trackingNumbers) {
     const pkg = packageMap[tracking];
