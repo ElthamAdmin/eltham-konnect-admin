@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
+import ConfirmForwarderPickup from "./ConfirmForwarderPickup";
 
 const API_BASE = "/api";
 
 function Manifests() {
-  const [manifests, setManifests] = useState([]);
+    const [manifests, setManifests] = useState([]);
+  const [pickupManifest, setPickupManifest] = useState(null);
   const [packages, setPackages] = useState([]);
   const [rateMap, setRateMap] = useState({});
   const [origin, setOrigin] = useState("Florida");
@@ -520,6 +522,8 @@ const renderActions = (manifest) => {
         {actionButton("Depart", () => departManifest(manifest.manifestNumber), "#f59e0b", !isCreated)}
         {actionButton("Arrive Jamaica", () => arriveManifest(manifest.manifestNumber), "#16a34a", !isInTransit)}
 {["Arrived Jamaica", "Completed"].includes(manifest.status) &&
+  actionButton("Confirm Pickup", () => setPickupManifest(manifest), ROYAL_BLUE, false)}
+{["Arrived Jamaica", "Completed"].includes(manifest.status) &&
   actionButton(
     manifest.forwarderPickupDate
       ? `Edit Pickup Date (${manifest.forwarderPickupDate})`
@@ -533,8 +537,16 @@ const renderActions = (manifest) => {
     );
   };
 
-  return (
+    return (
     <div>
+      {pickupManifest && (
+        <ConfirmForwarderPickup
+          manifest={pickupManifest}
+          path={`${manifestPath(pickupManifest.manifestNumber)}/forwarder-pickups`}
+          packageMap={packageMap}
+          onClose={() => setPickupManifest(null)}
+        />
+      )}
       <div style={{ marginBottom: "18px" }}>
         <h1 style={{ margin: 0, color: "#0f172a" }}>Manifests</h1>
         <p style={{ color: MUTED, marginTop: "6px" }}>
