@@ -405,7 +405,7 @@ function Manifests() {
     </div>
   );
 
-  const downloadManifest = (manifest) => {
+  const downloadManifest = async (manifest) => {
   const trackingNumbers = manifest.packages || [];
   const packageCount = manifest.packageCount ?? trackingNumbers.length;
   const forwarderReference =
@@ -447,26 +447,43 @@ function Manifests() {
     rows.push([...manifestDetails, "", ""]);
   }
 
-  const escapeCsvCell = (value) => {
-    const text = String(value ?? "");
-    const safeText = /^[\s]*[=+\-@]|^[\t\r\n]/.test(text)
-      ? `'${text}`
-      : text;
-    return `"${safeText.replace(/"/g, '""')}"`;
-  };
+    try {
+    const { default: ExcelJS } = await import("exceljs");
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Manifest");
 
-  const csv = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
-  const file = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  const reference = forwarderReference || manifest.manifestNumber || "export";
+    for (const row of rows) {
+      sheet.addRow(row.map((value, index) =>
+        index === 5 ? Number(value) || value : String(value ?? "")
+      ));
+    }
 
-  link.href = url;
-  link.download = `manifest-${String(reference).replace(/[^a-zA-Z0-9_-]/g, "-")}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    sheet.getRow(1).font = { bold: true };
+    sheet.views = [{ state: "frozen", ySplit: 1 }];
+
+    const columnWidths = [44, 38, 20, 18, 20, 16, 46, 30];
+    columnWidths.forEach((width, index) => {
+      sheet.getColumn(index + 1).width = width;
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const file = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    const reference = forwarderReference || manifest.manifestNumber || "export";
+
+    link.href = url;
+    link.download = `manifest-${String(reference).replace(/[^a-zA-Z0-9_-]/g, "-")}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    console.error("Could not download manifest:", error);
+    window.alert("Could not download the manifest. Please try again.");
+  }
 };
 
 const renderActions = (manifest) => {
