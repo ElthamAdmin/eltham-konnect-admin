@@ -1,5 +1,6 @@
 import { useState } from "react";
 import api from "../api";
+import ExcelJS from "exceljs";
 
 export default function OperationsReports() {
   const ROYAL_BLUE = "#0B3D91";
@@ -209,7 +210,6 @@ export default function OperationsReports() {
     if (!pickupReview) return;
 
     try {
-      const { default: ExcelJS } = await import("exceljs");
       const workbook = new ExcelJS.Workbook();
       const review = pickupReview;
       const { totals } = review;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
+import ExcelJS from "exceljs";
 import ConfirmForwarderPickup from "./ConfirmForwarderPickup";
 
 const API_BASE = "/api";
@@ -466,7 +467,6 @@ function Manifests() {
     rows.push(["", "", "", "", "Total Packages", trackingNumbers.length, "", ""]);
 
     try {
-    const { default: ExcelJS } = await import("exceljs");
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Manifest");
 
