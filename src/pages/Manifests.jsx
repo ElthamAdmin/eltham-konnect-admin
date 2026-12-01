@@ -60,6 +60,54 @@ function Manifests() {
     return mapped;
   }, [packages]);
 
+    const [pickupReviewDate, setPickupReviewDate] = useState("");
+  const [pickupReview, setPickupReview] = useState(null);
+  const [pickupReviewLoading, setPickupReviewLoading] = useState(false);
+  const [pickupReviewError, setPickupReviewError] = useState("");
+
+  const runPickupReview = async () => {
+    if (!pickupReviewDate || pickupReviewLoading) return;
+
+    setPickupReviewLoading(true);
+    setPickupReviewError("");
+    setPickupReview(null);
+
+    try {
+      const response = await api.get("/api/freight-invoices");
+      const freightInvoices = response.data.data || [];
+
+      const pickups = manifests
+        .filter((manifest) => manifest.forwarderPickupDate === pickupReviewDate)
+        .map((manifest) => ({
+          manifestNumber: manifest.manifestNumber,
+          forwarderReference: manifest.manifestCode || manifest.externalManifestId,
+          packages: [...new Set(manifest.packages || [])].map((tracking) => {
+            const pkg = packageMap[tracking];
+
+            return {
+              tracking,
+              customerName:
+                pkg?.customerName ||
+                pkg?.customer?.name ||
+                "Customer name unavailable",
+            };
+          }),
+          invoices: freightInvoices.filter(
+            (invoice) =>
+              invoice.manifestNumber?.trim() === manifest.manifestNumber
+          ),
+        }));
+
+      setPickupReview({ date: pickupReviewDate, pickups });
+    } catch (error) {
+      setPickupReviewError(
+        error.response?.data?.message || "Could not load freight invoices."
+      );
+    } finally {
+      setPickupReviewLoading(false);
+    }
+  };
+
   const getCharge = (weight) => {
     const billedWeight = Math.ceil(Number(weight || 0));
     return rateMap[billedWeight] || 0;
@@ -572,6 +620,95 @@ const renderActions = (manifest) => {
           </button>
         </div>
       </div>
+
+            <section style={{ ...cardStyle(BORDER, WHITE), marginTop: "18px" }}>
+        <h2 style={{ marginTop: 0, color: ROYAL_BLUE }}>Daily Pickup Review</h2>
+
+        <label>
+          Pickup date{" "}
+          <input
+            type="date"
+            value={pickupReviewDate}
+            disabled={pickupReviewLoading}
+            onChange={(event) => {
+              setPickupReviewDate(event.target.value);
+              setPickupReview(null);
+              setPickupReviewError("");
+            }}
+          />
+        </label>{" "}
+        <button
+          type="button"
+          onClick={runPickupReview}
+          disabled={!pickupReviewDate || pickupReviewLoading}
+        >
+          {pickupReviewLoading ? "Loading…" : "Run Review"}
+        </button>
+
+        {pickupReviewError && <p role="alert">{pickupReviewError}</p>}
+
+        {pickupReview && (
+          <div>
+            <p>
+              {pickupReview.date} · {pickupReview.pickups.length} pickup record(s)
+              {" · "}
+              {pickupReview.pickups.reduce(
+                (count, pickup) => count + pickup.packages.length,
+                0
+              )} package(s)
+            </p>
+
+            {pickupReview.pickups.length === 0 && (
+              <p>No forwarder pickups recorded for this date.</p>
+            )}
+
+            {pickupReview.pickups.map((pickup) => (
+              <details key={pickup.manifestNumber} style={{ marginBottom: "10px" }}>
+                <summary style={{ cursor: "pointer" }}>
+                  {pickup.manifestNumber}
+                  {pickup.forwarderReference && ` · Forwarder ${pickup.forwarderReference}`}
+                  {" · "}{pickup.packages.length} package(s)
+                  {" · "}
+                  {pickup.invoices.length
+                    ? money(pickup.invoices.reduce(
+                        (total, invoice) => total + Number(invoice.baseCurrencyAmount),
+                        0
+                      ))
+                    : "Awaiting linked freight invoice"}
+                </summary>
+
+                {pickup.invoices.length > 0 && (
+                  <ul>
+                    {pickup.invoices.map((invoice) => (
+                      <li key={invoice._id}>
+                        {invoice.vendorName} · {invoice.supplierInvoiceNumber}
+                        {" · "}{money(invoice.baseCurrencyAmount)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Tracking Number</th>
+                      <th scope="col">Customer Name</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pickup.packages.map((pkg) => (
+                      <tr key={pkg.tracking}>
+                        <td>{pkg.tracking}</td>
+                        <td>{pkg.customerName}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div style={{ ...cardStyle(BORDER, WHITE), marginTop: "18px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
