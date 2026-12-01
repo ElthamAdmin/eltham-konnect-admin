@@ -64,7 +64,7 @@ export default function OperationsReports() {
               const response = await api.get("/api/operations-reports", {
         params: { start, end },
       });
-      const { manifests, packages, freightInvoices, customerInvoices } = response.data.data;
+            const { pickupRows, packages, freightInvoices, customerInvoices } = response.data.data;
       const packageMap = Object.fromEntries(
         packages.map((pkg) => [pkg.trackingNumber, pkg])
       );
@@ -133,34 +133,38 @@ export default function OperationsReports() {
           }
         }
   
-        const pickups = manifests
-                  .filter((manifest) => inPeriod(manifest.forwarderPickupDate || ""))
-          .map((manifest) => ({
-            pickupDate: manifest.forwarderPickupDate,
-            manifestNumber: manifest.manifestNumber,
-            forwarderReference: manifest.manifestCode || manifest.externalManifestId,
-            packages: [...new Set(manifest.packages || [])].map((tracking) => {
-              const pkg = packageMap[tracking];
-  
-              return {
-                tracking,
-                customerName:
-                  pkg?.customerName ||
-                  pkg?.customer?.name ||
-                  "Customer name unavailable",
-              };
-            }),
-            invoices: freightInvoices.filter(
-              (invoice) =>
-                invoice.manifestNumber?.trim() === manifest.manifestNumber
-            ),
-          }));
+              const packageDetails = (tracking) => ({
+        tracking,
+        customerName: packageMap[tracking]?.customerName || "Customer name unavailable",
+      });
+
+      const pickups = pickupRows.map((pickup) => {
+        const extras = new Set(pickup.extraTrackingNumbers);
+        const invoices = freightInvoices.filter(
+          (invoice) => invoice.manifestNumber === pickup.manifestNumber
+        );
+
+        return {
+          ...pickup,
+          invoices,
+          packages: pickup.collectedTrackingNumbers.map((tracking) => ({
+            ...packageDetails(tracking),
+            status: pickup.source === "Legacy estimate"
+              ? "Estimated collection"
+              : extras.has(tracking) ? "Unexpected and collected" : "Expected and collected",
+          })),
+          missingPackages: (pickup.missingTrackingNumbers || []).map(packageDetails),
+        };
+      });
+
   
               const linkedFreightInvoices = new Map();
         for (const pickup of pickups) {
-          for (const invoice of pickup.invoices) {
-            linkedFreightInvoices.set(invoice._id, invoice);
-          }
+                  if (pickup.freightNeedsAllocation) continue;
+
+        for (const invoice of pickup.invoices) {
+          linkedFreightInvoices.set(invoice._id, invoice);
+        }
         }
   
         setPickupReview({
@@ -178,7 +182,16 @@ export default function OperationsReports() {
             (total, invoice) => total + Number(invoice.baseCurrencyAmount),
             0
           ),
-          missingFreight: pickups.filter((pickup) => !pickup.invoices.length).length,
+                  missingFreight: pickups.filter((pickup) => !pickup.invoices.length).length,
+        freightToAllocate: pickups.filter(
+          (pickup) => pickup.invoices.length && pickup.freightNeedsAllocation
+        ).length,
+        confirmedCollected: pickups
+          .filter((pickup) => pickup.source === "Confirmed")
+          .reduce((count, pickup) => count + pickup.packages.length, 0),
+        legacyEstimated: pickups
+          .filter((pickup) => pickup.source === "Legacy estimate")
+          .reduce((count, pickup) => count + pickup.packages.length, 0),
           totals,
           customersWhoPaid: customersWhoPaid.size,
           paymentsByMethod: [...paymentsByMethod],
@@ -217,12 +230,12 @@ export default function OperationsReports() {
         ["Start date (Jamaica)", review.start],
         ["End date (Jamaica)", review.end],
         ["Forwarder pickups", review.pickups.length],
-        ["Packages collected from forwarder", review.pickups.reduce(
-          (count, pickup) => count + pickup.packages.length, 0
-        )],
+        ["Packages confirmed collected from forwarder", review.confirmedCollected],
+        ["Packages estimated collected on legacy manifests", review.legacyEstimated],
         ["Packages received by recorded receipt date", review.packagesReceived],
-        ["Linked freight cost (JMD)", review.freightCost],
+        ["Linked freight included in totals (JMD)", review.freightCost],
         ["Pickups awaiting linked freight invoice", review.missingFreight],
+        ["Pickups with freight awaiting allocation", review.freightToAllocate],
         ["Customer invoices sent", totals.invoicesSent],
         ["Total billed (JMD)", totals.billed],
         ["Payments on invoices sent in this period (JMD)", totals.received],
@@ -234,47 +247,70 @@ export default function OperationsReports() {
         ...review.paymentsByMethod.map(([method, total]) => [`Payments by ${method} (JMD)`, total]),
       ]);
 
-      const pickups = addSheet(
+            const pickups = addSheet(
         "Pickups",
-        ["Pickup Date", "EKOS Manifest", "Forwarder Reference", "Package Count", "Linked Freight (JMD)", "Freight Invoice Status"],
-        [16, 44, 24, 16, 22, 33]
+        ["Pickup Date", "EKOS Manifest", "Forwarder Reference", "Source", "Expected on Manifest", "Collected or Estimated", "Unexpected Collected", "Still Missing at Cutoff", "Included Freight (JMD)", "Freight Status"],
+        [16, 44, 24, 22, 24, 24, 24, 24, 24, 34]
       );
-      pickups.getColumn(5).numFmt = "#,##0.00";
+      pickups.getColumn(9).numFmt = "#,##0.00";
 
       const packageSheet = addSheet(
         "Packages",
-        ["Pickup Date", "EKOS Manifest", "Tracking Number", "Customer Name", "Package Count"],
-        [16, 44, 46, 32, 16]
+        ["Pickup Date", "EKOS Manifest", "Tracking Number", "Customer Name", "Pickup Status", "Count in Pickup"],
+        [16, 44, 46, 32, 29, 18]
       );
       packageSheet.getColumn(3).numFmt = "@";
 
       const freight = addSheet(
         "Freight Invoices",
-        ["Pickup Date", "EKOS Manifest", "Supplier", "Supplier Invoice Number", "Freight Cost (JMD)"],
-        [16, 44, 30, 28, 22]
+        ["Pickup Date", "EKOS Manifest", "Supplier", "Supplier Invoice Number", "Included Freight (JMD)", "Freight Status"],
+        [16, 44, 30, 28, 24, 34]
       );
       freight.getColumn(5).numFmt = "#,##0.00";
 
       for (const pickup of review.pickups) {
-        const hasInvoice = pickup.invoices.length > 0;
+        const freightStatus = !pickup.invoices.length
+          ? "Awaiting linked freight invoice"
+          : pickup.freightNeedsAllocation
+            ? "Awaiting allocation"
+            : "Included";
+        const includeFreight = freightStatus === "Included";
+        const confirmed = pickup.source === "Confirmed";
+
         pickups.addRow([
           pickup.pickupDate,
           pickup.manifestNumber,
-          pickup.forwarderReference || "",
+          pickup.forwarderReference,
+          pickup.source,
+          pickup.expectedCount,
           pickup.packages.length,
-          hasInvoice
+          confirmed ? pickup.extraTrackingNumbers.length : null,
+          confirmed ? pickup.missingPackages.length : null,
+          includeFreight
             ? pickup.invoices.reduce((total, invoice) => total + Number(invoice.baseCurrencyAmount), 0)
             : null,
-          hasInvoice ? "Linked" : "Awaiting linked freight invoice",
+          freightStatus,
         ]);
 
         for (const pkg of pickup.packages) {
           packageSheet.addRow([
             pickup.pickupDate,
             pickup.manifestNumber,
-            String(pkg.tracking ?? ""),
+            String(pkg.tracking),
             pkg.customerName,
+            pkg.status,
             1,
+          ]);
+        }
+
+        for (const pkg of pickup.missingPackages) {
+          packageSheet.addRow([
+            pickup.pickupDate,
+            pickup.manifestNumber,
+            String(pkg.tracking),
+            pkg.customerName,
+            "Still missing at cutoff",
+            0,
           ]);
         }
 
@@ -284,10 +320,12 @@ export default function OperationsReports() {
             pickup.manifestNumber,
             invoice.vendorName,
             String(invoice.supplierInvoiceNumber ?? ""),
-            Number(invoice.baseCurrencyAmount),
+            includeFreight ? Number(invoice.baseCurrencyAmount) : null,
+            freightStatus,
           ]);
         }
       }
+
 
       const buffer = await workbook.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([buffer], {
@@ -367,6 +405,12 @@ export default function OperationsReports() {
             </p>
 
                         <dl>
+                            <dt>Packages confirmed collected from forwarder</dt>
+              <dd>{pickupReview.confirmedCollected}</dd>
+
+              <dt>Packages estimated collected on legacy manifests</dt>
+              <dd>{pickupReview.legacyEstimated}</dd>
+
               <dt>Packages received by recorded receipt date</dt>
               <dd>{pickupReview.packagesReceived}</dd>
 
@@ -376,7 +420,9 @@ export default function OperationsReports() {
                   ? "Awaiting linked freight invoices"
                   : money(pickupReview.freightCost)}
                 {pickupReview.missingFreight > 0 &&
-                  ` · ${pickupReview.missingFreight} pickup(s) awaiting a linked invoice`}
+                                    " · " + pickupReview.missingFreight + " pickup(s) awaiting a linked invoice"}
+                {pickupReview.freightToAllocate > 0 &&
+                                    " · " + pickupReview.freightToAllocate + " pickup(s) with freight awaiting allocation"}
               </dd>
 
               <dt>Customer invoices sent</dt>
@@ -414,18 +460,24 @@ export default function OperationsReports() {
             )}
 
             {pickupReview.pickups.map((pickup) => (
-              <details key={pickup.manifestNumber} style={{ marginBottom: "10px" }}>
-                <summary style={{ cursor: "pointer" }}>
-                                    {pickup.pickupDate} · {pickup.manifestNumber}
-                  {pickup.forwarderReference && ` · Forwarder ${pickup.forwarderReference}`}
-                  {" · "}{pickup.packages.length} package(s)
+                            <details key={pickup.id} style={{ marginBottom: "10px" }}>
+                                <summary style={{ cursor: "pointer" }}>
+                  {pickup.pickupDate} · {pickup.manifestNumber}
+                                    {pickup.forwarderReference && (" · Forwarder " + pickup.forwarderReference)}
+                  {" · "}{pickup.source}
+                  {" · "}{pickup.expectedCount} expected on manifest
+                  {" · "}{pickup.packages.length} {pickup.source === "Confirmed" ? "collected" : "estimated collected"}
+                  {pickup.source === "Confirmed" &&
+                                        " · " + pickup.extraTrackingNumbers.length + " unexpected · " + pickup.missingPackages.length + " still missing at cutoff"}
                   {" · "}
-                  {pickup.invoices.length
-                    ? money(pickup.invoices.reduce(
-                        (total, invoice) => total + Number(invoice.baseCurrencyAmount),
-                        0
-                      ))
-                    : "Awaiting linked freight invoice"}
+                  {!pickup.invoices.length
+                    ? "Awaiting linked freight invoice"
+                    : pickup.freightNeedsAllocation
+                      ? "Freight awaiting allocation"
+                      : money(pickup.invoices.reduce(
+                          (total, invoice) => total + Number(invoice.baseCurrencyAmount),
+                          0
+                        ))}
                 </summary>
 
                 {pickup.invoices.length > 0 && (
@@ -443,14 +495,19 @@ export default function OperationsReports() {
                   <thead>
                     <tr>
                       <th scope="col">Tracking Number</th>
-                      <th scope="col">Customer Name</th>
+                                            <th scope="col">Customer Name</th>
+                      <th scope="col">Pickup Status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pickup.packages.map((pkg) => (
+                                        {[...pickup.packages, ...pickup.missingPackages.map((pkg) => ({
+                      ...pkg,
+                      status: "Still missing at cutoff",
+                    }))].map((pkg) => (
                       <tr key={pkg.tracking}>
                         <td>{pkg.tracking}</td>
-                        <td>{pkg.customerName}</td>
+                                                <td>{pkg.customerName}</td>
+                        <td>{pkg.status}</td>
                       </tr>
                     ))}
                   </tbody>
