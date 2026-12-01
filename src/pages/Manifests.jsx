@@ -440,12 +440,10 @@ function Manifests() {
       pkg?.customer?.name?.trim() ||
       "Customer name unavailable";
 
-    rows.push([...manifestDetails, tracking, customerName]);
+        rows.push([...manifestDetails, 1, tracking, customerName]);
   }
 
-  if (trackingNumbers.length === 0) {
-    rows.push([...manifestDetails, "", ""]);
-  }
+    rows.push(["", "", "", "", "Total Packages", trackingNumbers.length, "", ""]);
 
     try {
     const { default: ExcelJS } = await import("exceljs");
