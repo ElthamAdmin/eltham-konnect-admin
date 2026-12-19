@@ -577,7 +577,8 @@ doc.save(`payslip-${safeEmployeeName}-${safePayPeriod}.pdf`);
     description: "",
     amount: "",
     status: "Paid",
-    paidFromAccountNumber: "",
+    paidfromAccountNumber: "",
+    transactionDate: "",
   });
 
   const [payrollForm, setPayrollForm] = useState({
@@ -594,7 +595,8 @@ doc.save(`payslip-${safeEmployeeName}-${safePayPeriod}.pdf`);
     educationTax: "",
     incomeTax: "",
     pensionEmployee: "",
-    paidFromAccountNumber: "",
+    paidfromAccountNumber: "",
+    transactionDate: "",
   });
 
     const [accountForm, setAccountForm] = useState({
@@ -627,6 +629,7 @@ doc.save(`payslip-${safeEmployeeName}-${safePayPeriod}.pdf`);
   const [transactionForm, setTransactionForm] = useState({
     accountNumber: "",
     transactionType: "Deposit",
+    transactionDate: "",
     amount: "",
     reference: "",
     notes: "",
@@ -1217,13 +1220,38 @@ const fetchStaticFinanceData = async () => {
   })}`;
 };
 
-  const formatDate = (value) => {
+    const formatDate = (value) => {
     if (!value) return "";
     try {
       return new Date(value).toISOString().split("T")[0];
     } catch {
       return value;
     }
+  };
+
+  // Display POS payment timestamps in Jamaica local time.
+  const formatTransactionDate = (transaction) => {
+    const value = transaction.transactionDate;
+
+    if (!value) return "";
+
+    if (
+      !String(transaction.transactionNumber)
+        .startsWith("TRN-POS-") ||
+      /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ) {
+      return formatDate(value);
+    }
+
+    const date = new Date(value);
+
+    if (!Number.isFinite(date.getTime())) {
+      return "Invalid date";
+    }
+
+    return date.toLocaleDateString("sv-SE", {
+      timeZone: "America/Jamaica",
+    });
   };
 
   const getMonthDateRange = (monthValue) => {
@@ -1640,6 +1668,7 @@ if (!selectedCategory) {
       setTransactionForm({
         accountNumber: "",
         transactionType: "Deposit",
+    transactionDate: "",
         amount: "",
         reference: "",
         notes: "",
@@ -2980,6 +3009,35 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 marginBottom: "20px",
               }}
             >
+                            <label
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "5px",
+                  fontSize: "13px",
+                  fontWeight: "600",
+                  color: "#103d8f",
+                }}
+              >
+                Transaction Date
+
+                <input
+                  type="date"
+                  name="transactionDate"
+                  value={transactionForm.transactionDate}
+                  onChange={handleTransactionChange}
+                  style={{
+                    padding: "10px",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "5px",
+                  }}
+                />
+
+                <small>
+                  Leave blank to use today's Jamaica date.
+                </small>
+              </label>
+
               <select
                 name="accountNumber"
                 value={transactionForm.accountNumber}
@@ -3066,6 +3124,35 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 marginTop: "15px",
               }}
             >
+                            <label
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "5px",
+                  fontSize: "13px",
+                  fontWeight: "600",
+                  color: "#103d8f",
+                }}
+              >
+                Transfer Date
+
+                <input
+                  type="date"
+                  name="transactionDate"
+                  value={transferForm.transactionDate}
+                  onChange={handleTransferChange}
+                  style={{
+                    padding: "10px",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "5px",
+                  }}
+                />
+
+                <small>
+                  Leave blank to use today's Jamaica date.
+                </small>
+              </label>
+
               <select
                 name="fromAccountNumber"
                 value={transferForm.fromAccountNumber}
@@ -3191,7 +3278,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                         <td>{formatCurrency(transaction.amount)}</td>
                         <td>{transaction.reference}</td>
                         <td>{transaction.notes}</td>
-                        <td>{formatDate(transaction.transactionDate)}</td>
+                        <td>{formatTransactionDate(transaction)}</td>
                       </tr>
                     ))
                   ) : (
