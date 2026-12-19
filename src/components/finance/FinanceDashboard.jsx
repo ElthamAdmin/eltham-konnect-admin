@@ -122,7 +122,24 @@ export default function FinanceDashboard({
   const filters = summary?.filters || {};
   const profit = summary?.profitAndLoss || {};
   const position = summary?.sections?.balanceSheet;
-  const treasury = summary?.treasury || {};
+    const treasury = summary?.treasury || {};
+
+  // Operating balances excluding retired chart accounts.
+  const operatingCash = numberOrNull(
+    treasury.operatingCashAndBank
+  );
+
+  const cardDebt = numberOrNull(
+    treasury.creditCardOutstanding
+  );
+
+  const netOperating =
+    operatingCash === null || cardDebt === null
+      ? null
+      : (
+          Math.round(operatingCash * 100) -
+          Math.round(cardDebt * 100)
+        ) / 100;
   const health = summary?.health || {};
   const issues = summary?.reportMeta?.issues || [];
 
@@ -218,9 +235,9 @@ export default function FinanceDashboard({
         : "#0f766e",
       openReports,
     ],
-    [
-      "Cash & Bank",
-      treasury.cashAndBank,
+        [
+      "Operating Cash & Bank",
+      operatingCash,
       "#172554",
       () => setActiveTab("accounts"),
     ],
@@ -230,9 +247,9 @@ export default function FinanceDashboard({
       "#7c3aed",
       () => setActiveTab("accounts"),
     ],
-    [
-      "Net Treasury Position",
-      treasury.netTreasuryPosition,
+        [
+      "Net Operating Treasury",
+      netOperating,
       "#172554",
       () => setActiveTab("accounts"),
     ],
@@ -513,9 +530,83 @@ export default function FinanceDashboard({
               />
             </Panel>
 
-            <Panel title="Banking Intelligence" style={card}>
+                        <Panel title="Banking Intelligence" style={card}>
+
+              <div
+                style={{
+                  marginBottom: 18,
+                  padding: 14,
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 12,
+                }}
+              >
+                <h4
+                  style={{
+                    margin: "0 0 12px",
+                    color: "#103d8f",
+                    fontSize: 15,
+                    fontWeight: 700,
+                  }}
+                >
+                  Individual Account Balances
+                </h4>
+
+                {Array.isArray(treasury.cashDetails) &&
+                treasury.cashDetails.length > 0 ? (
+                  treasury.cashDetails.map((row, index) => (
+                    <InfoRow
+                      key={index}
+                      label={row.name}
+                      value={
+                        row.currency === "USD"
+                          ? row.balance == null
+                            ? "Not available"
+                            : `USD ${row.balance.toFixed(2)}`
+                          : money(row.balance)
+                      }
+                    />
+                  ))
+                ) : (
+                  <p
+                    style={{
+                      fontSize: 12,
+                      color: "#64748b",
+                      margin: 0,
+                    }}
+                  >
+                    Account details unavailable. Select all
+                    branches and a reporting period ending
+                    today to view eligible accounts.
+                  </p>
+                )}
+
+                <p
+                  style={{
+                    fontSize: 11,
+                    color: "#64748b",
+                    marginTop: 12,
+                    marginBottom: 0,
+                  }}
+                >
+                  USD balances are displayed separately
+                  and excluded from operating JMD funds.
+                  Recorded balances remain subject to
+                  reconciliation.
+                </p>
+              </div>
+                            <InfoRow
+                label="Operating Cash & Bank"
+                value={money(operatingCash)}
+              />
+
               <InfoRow
-                label="Cash & Bank"
+                label="Excluded Cash & Bank"
+                value={money(treasury.excludedCashAndBank)}
+              />
+
+              <InfoRow
+                label="Total Ledger Cash & Bank"
                 value={money(treasury.cashAndBank)}
               />
               <InfoRow
@@ -524,9 +615,9 @@ export default function FinanceDashboard({
                   treasury.creditCardOutstanding
                 )}
               />
-              <InfoRow
-                label="Net Treasury Position"
-                value={money(treasury.netTreasuryPosition)}
+                            <InfoRow
+                label="Net Operating Treasury"
+                value={money(netOperating)}
               />
               <InfoRow
                 label="Credit Limit"
