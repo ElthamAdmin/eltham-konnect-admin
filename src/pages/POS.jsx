@@ -1898,7 +1898,7 @@ const currentInvoiceBalance =
             "Cash",
             "Card",
             "Bank Transfer",
-            "Other",
+            ...(invoiceType === "Marketplace" ? [] : ["Other"]),
           ].map((method) => (
             <button
               type="button"

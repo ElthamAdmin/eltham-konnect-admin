@@ -24,7 +24,7 @@ function BankingReconciliation() {
   const [formData, setFormData] = useState({
     accountNumber: "",
     statementStartDate: "",
-    statementDate: new Date().toISOString().slice(0, 10),
+    statementDate: new Date().toLocaleDateString("sv-SE", { timeZone: "America/Jamaica" }),
     statementOpeningBalance: 0,
     bankStatementBalance: 0,
     notes: "",
@@ -362,7 +362,7 @@ const toggleSplitTransaction = (transaction) => {
     setFormData({
       accountNumber: "",
       statementStartDate: "",
-      statementDate: new Date().toISOString().slice(0, 10),
+      statementDate: new Date().toLocaleDateString("sv-SE", { timeZone: "America/Jamaica" }),
       statementOpeningBalance: 0,
       bankStatementBalance: 0,
       notes: "",

@@ -214,6 +214,7 @@ function MarketplaceOrders() {
                   )}
 
                   <button
+  disabled={order.paymentPosted || order.accountingPosted}
   onClick={() => generateInvoice(order.orderNumber)}
   style={{
     marginTop: "10px",

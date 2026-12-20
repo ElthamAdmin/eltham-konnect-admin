@@ -107,6 +107,28 @@ const getMonthDateRange = (monthValue) => {
   };
 };
 
+function PayrollRuleCoverage() {
+  const [years,setYears]=useState(null);
+  const [refresh,setRefresh]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    api.get("/api/payroll/rule-coverage").then(({data})=>{
+      if(active) setYears(Array.isArray(data?.years) && data.years.length===2 ? data.years : []);
+    }).catch(()=>{if(active)setYears([]);});
+    return ()=>{active=false;};
+  },[refresh]);
+  const warning=years && (!years.length || years.some(r=>r.gaps||r.overlaps));
+  return <section role="status" style={{padding:16,borderRadius:10,marginBottom:14,
+    color:"#172b48",background:warning?"#fff3d9":"#eef5ff"}}>
+    <strong>Jamaican payroll rule coverage</strong>
+    <button type="button" style={{marginLeft:14}} onClick={()=>{setYears(null);setRefresh(x=>x+1);}}>Check again</button>
+    {!years ? <p>Checking dates…</p> : !years.length ? <p>Check unavailable. Verify the rule for your pay date before processing.</p> :
+      years.map(r=><p key={r.year}><b>{r.year}</b> · {r.gaps ? r.gaps+" days without a rule, starting "+r.firstGap : "No missing dates"}
+        {r.overlaps ? " · "+r.overlaps+" overlapping days, starting "+r.firstOverlap : " · No overlaps"}</p>)}
+    <small>Use only dates with one verified rule. This check does not validate the rates.</small>
+  </section>;
+}
+
 function Payroll() {
   const { user } = useAuth();
 
@@ -1264,7 +1286,7 @@ const exportPayrollRegisterCsv = () => {
         </p>
       </div>
 
-      {user?.role === "Admin" && <PayrollEmployerOwnership />}
+      {user?.role === "Admin" && <><PayrollRuleCoverage /><PayrollEmployerOwnership /></>}
 
       {error && (
         <div style={errorStyle}>

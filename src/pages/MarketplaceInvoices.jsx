@@ -53,20 +53,6 @@ setChargeInputs(charges);
     }
   };
 
-  const markPaid = async (invoiceNumber) => {
-    try {
-      const confirmed = window.confirm("Mark this marketplace invoice as paid?");
-      if (!confirmed) return;
-
-      const res = await api.put(`/api/marketplace-invoices/${invoiceNumber}/mark-paid`);
-
-      alert(res.data.message || "Marketplace invoice marked as paid.");
-      await fetchInvoices();
-    } catch (error) {
-      alert(error?.response?.data?.message || "Could not mark invoice paid.");
-    }
-  };
-
   const printInvoice = (invoiceNumber) => {
     const section = document.getElementById(`invoice-${invoiceNumber}`);
     if (!section) return;
@@ -286,9 +272,9 @@ setChargeInputs(charges);
                   Save Link
                 </button>
 
-                <button onClick={() => markPaid(invoice.invoiceNumber)} disabled={invoice.status === "Paid"} style={{ backgroundColor: invoice.status === "Paid" ? "#94a3b8" : GOLD, color: "#111827", border: "none", padding: "10px 12px", borderRadius: "10px", fontWeight: "bold", cursor: invoice.status === "Paid" ? "not-allowed" : "pointer" }}>
-                  Mark Paid
-                </button>
+                {["Unpaid","Partially Paid"].includes(invoice.status) && (
+                  <p>Collect in <a href="/pos">POS</a> using invoice {invoice.invoiceNumber}.</p>
+                )}
 
                 <button onClick={() => printInvoice(invoice.invoiceNumber)} style={{ backgroundColor: "#64748b", color: WHITE, border: "none", padding: "10px 12px", borderRadius: "10px", fontWeight: "bold", cursor: "pointer" }}>
                   Print
