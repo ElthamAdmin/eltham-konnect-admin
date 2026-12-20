@@ -912,7 +912,23 @@ const currentInvoiceBalance =
         overflowX: "hidden",
       }}
     >
-        <style>{".ek-pos-page button:disabled{opacity:.5!important;cursor:not-allowed!important}.ek-pos-page button:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}"}</style>
+        <style>{`
+  .ek-pos-page button:disabled {
+    background: #e2e8f0 !important;
+    color: #475569 !important;
+    opacity: 1 !important;
+    cursor: not-allowed !important;
+  }
+
+  .ek-pos-page button.pos-key:enabled {
+    color: #102a43 !important;
+  }
+
+  .ek-pos-page button:focus-visible {
+    outline: 3px solid #f59e0b;
+    outline-offset: 2px;
+  }
+`}</style>
         <h1
       style={{
         fontSize:
@@ -1193,7 +1209,7 @@ const currentInvoiceBalance =
           {[
             "CLEAR INVOICE","DISCOUNT","EXACT","EK POINTS","RELOAD","RECEIPT"
           ].map((buttonLabel) => (
-            <button type="button" key={buttonLabel}
+            <button type="button" className="pos-key" key={buttonLabel}
               disabled={!loadedInvoice || (buttonLabel==="DISCOUNT"&&!canDiscount) ||
                 (buttonLabel==="EXACT"&&!canPay || buttonLabel==="RECEIPT"&&!can("pos_receipts")) ||
                 (buttonLabel==="EK POINTS"&&(!can("invoices")||!canPay||invoiceType!=="Shipping"||loadedInvoice.invoiceSource!=="Packages"))}
@@ -1670,7 +1686,7 @@ const currentInvoiceBalance =
             ].map((key) => (
               <button
                 type="button"
-                key={key}
+                className="pos-key" key={key}
                 onClick={() => {
                   setAmountTendered(old=>{
                     const v=String(old);
@@ -1886,7 +1902,7 @@ const currentInvoiceBalance =
           ].map((method) => (
             <button
               type="button"
-              key={method} disabled={!canPay} aria-pressed={paymentMethod===method}
+              className="pos-key" key={method} disabled={!canPay} aria-pressed={paymentMethod===method}
               onClick={() =>
                 setPaymentMethod(
                   method
