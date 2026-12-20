@@ -1,5 +1,6 @@
+import RewardsReview from "./RewardsReview";
 import { useEffect, useMemo, useState } from "react";
-import axios from "axios";
+import api from "../api";
 
 function PointsHistory() {
   const [history, setHistory] = useState([]);
@@ -10,9 +11,7 @@ function PointsHistory() {
   useEffect(() => {
     const fetchHistory = async () => {
       try {
-        const res = await axios.get(
-          "https://eltham-konnect-backend-c2sf.onrender.com/api/customers/points-history"
-        );
+        const res = await api.get("/api/customers/points-history");
         setHistory(res.data.data || []);
       } catch (error) {
         console.error("Error loading points history:", error);
@@ -118,6 +117,7 @@ function PointsHistory() {
   return (
     <div>
       <h1>Points History</h1>
+      <RewardsReview />
 
       <input
         type="text"

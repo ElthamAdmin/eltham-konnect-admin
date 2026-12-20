@@ -6,7 +6,10 @@ import {
   clearPendingPayment,
 } from "../utils/pendingPayment";
 
+import { useAuth } from "../context/AuthContext";
 function POS() {
+  const { user } = useAuth();
+  const can = key => user?.role==="Admin" || Boolean(user?.permissions?.includes(key));
     const paymentInFlight = useRef(false);
 
   const [pendingPayment, setPendingPayment] =
@@ -25,7 +28,8 @@ function POS() {
   const [handoverTrackingNumbers, setHandoverTrackingNumbers] = useState([]);
   const [invoiceType, setInvoiceType] = useState("");
   const [drawer, setDrawer] = useState(null);
-  const [drawerHistory, setDrawerHistory] = useState([]);
+  const [drawerStatus,setDrawerStatus]=useState("loading");
+  const [, setDrawerHistory] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [openingFloat, setOpeningFloat] = useState("");
   const [closingCashCount, setClosingCashCount] = useState("");
@@ -62,7 +66,7 @@ const [
   () => window.innerWidth <= 900
 );
 
-  const money = (value) => `JMD ${Number(value || 0).toLocaleString()}`;
+  const money = (value) => `JMD ${Number(value || 0).toLocaleString('en-JM',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 
     const cardStyle = {
     width: "100%",
@@ -104,9 +108,9 @@ const [
   const loadDrawer = async () => {
     try {
       const res = await api.get("/api/pos/drawer/open");
-      setDrawer(res.data.data || null);
+      setDrawer(res.data.data || null);setDrawerStatus("ready");
     } catch (error) {
-      console.error("Error loading drawer:", error);
+      setDrawerStatus("error"); console.error("Error loading drawer:", error);
     }
   };
 
@@ -122,9 +126,9 @@ const [
   const loadAccounts = async () => {
   try {
     const res = await api.get("/api/financial-accounts");
-    setAccounts(res.data.data || []);
+    setAccounts(res.data.data || []);setAccountError(false);
   } catch (error) {
-    console.error("Error loading financial accounts:", error);
+    setAccountError(true);
   }
 };
 
@@ -164,6 +168,7 @@ const [
 }, []);
 
   const openDrawer = async () => {
+    if(!validMoney(openingFloat))return alert("Enter a valid opening float, including 0 if empty.");
     try {
       const res = await api.post("/api/pos/drawer/open", {
         openingFloat: Number(openingFloat || 0),
@@ -179,6 +184,9 @@ const [
   };
 
   const closeDrawer = async () => {
+    if(pending)return alert("Resolve the pending payment before closing.");
+    if(!validMoney(closingCashCount))return alert("Enter the actual closing count, including 0 if empty.");
+    if(!confirm("Close this drawer with "+money(closingCashCount)+" counted?"))return;
     try {
       const res = await api.put("/api/pos/drawer/close", {
         closingCashCount: Number(closingCashCount || 0),
@@ -203,8 +211,12 @@ const [
         return;
       }
 
-      const res = await api.get(`/api/pos/invoice/${invoiceNumber.trim()}`);
+      resetSelection();
+      const res = await api.get(`/api/pos/invoice/${encodeURIComponent(invoiceNumber.trim())}`);
       setInvoiceType(res.data.data.invoiceType);
+      setDiscountAmount("");
+      setDiscountReason("");
+      setEkDiscountCategory("");
       setLoadedInvoice(res.data.data.invoice);
       setPickupTrackingNumbers(res.data.data.pickupTrackingNumbers || []);
       setHandoverTrackingNumbers([]);
@@ -234,15 +246,16 @@ const recordShiftHandover = async () => {
       return;
     }
 
+    if(!handoverToCashier.trim()||!validMoney(handoverCashCount))return alert("Provide the receiving cashier and actual count.");
     const res = await api.post("/api/pos/shift-handover", {
       toCashierName: handoverToCashier,
       countedCash: Number(handoverCashCount || 0),
-      notes,
+      notes:shiftNotes,
     });
 
     setHandoverToCashier("");
     setHandoverCashCount("");
-    setNotes("");
+    setShiftNotes("");
 
     alert(
       `Shift handover saved. Variance: ${money(res.data.data.variance)}`
@@ -252,25 +265,68 @@ const recordShiftHandover = async () => {
   }
 };
 
-const logPOSAction = async (actionType) => {
-  try {
-    const res = await api.post("/api/pos/action-log", {
-      actionType,
-      invoiceNumber: loadedInvoice?.invoiceNumber || "",
-      invoiceType,
-      reason: actionReason,
-      amount: Number(actionAmount || 0),
-    });
-
-    setActionReason("");
-    setActionAmount("");
-
-    alert(`${res.data.data.actionType} recorded successfully.`);
-  } catch (error) {
-    alert(error?.response?.data?.message || "Could not record POS action.");
+const [managerMode,setManagerMode]=useState("Discount");
+const [managerTrack,setManagerTrack]=useState("");
+const [proof,setProof]=useState("");
+const managerAllowed=can("pos_manager_override")&&!pendingPayment&&invoiceType==="Shipping"&&loadedInvoice?.invoiceSource==="Packages";
+const originalPayments=transactions.filter(t=>t.invoiceNumber===loadedInvoice?.invoiceNumber&&t.invoiceType==="Shipping"&&Number(t.amountPaid)>0);
+const managerLine=loadedInvoice?.packages?.find(p=>p.trackingNumber===managerTrack);
+function clearManager(){
+  setActionAmount("");setActionReason("");setManagerTrack("");setProof("");
+}
+async function submitManager(){
+  const kind=managerMode;
+  if(!managerAllowed)return;
+  if(actionReason.trim().length<5)return alert("Give a specific reason of at least five characters.");
+  const amount=Number(actionAmount);
+  const isPayment=kind==="Void payment"||kind==="Refund";
+  const transactionNumber=receiptNumber.trim();
+  if(isPayment&&!transactionNumber)return alert("Choose the original POS payment.");
+  if(!kind.startsWith("Void")&&(!validMoney(actionAmount)||amount<=0))return alert("Enter a positive JMD amount.");
+  if(kind==="Price"&&!managerLine)return alert("Select the package to reprice.");
+  if(kind==="Refund"&&!/^[a-zA-Z0-9._-]{4,80}$/.test(proof.trim()))return alert("Enter the unique cash voucher or bank refund reference.");
+  const invoice=loadedInvoice;
+  const body={kind,invoiceNumber:invoice.invoiceNumber,expectedTotal:invoice.finalTotal,expectedPaid:invoice.amountPaid||0,
+    expectedDiscount:invoice.posDiscountAmount||0,reason:actionReason.trim(),amount,trackingNumber:managerTrack,previousRate:managerLine?.rate,
+    transactionNumber,payoutReference:proof.trim()};
+  let description;
+  if(isPayment){
+    const r=await api.get("/api/pos/receipt/"+encodeURIComponent(transactionNumber));
+    const t=r.data?.data?.transaction;
+    if(!t||t.invoiceNumber!==invoice.invoiceNumber||t.invoiceType!=="Shipping"||t.transactionNumber!==transactionNumber||!(t.amountPaid>0))return alert("This payment does not match the invoice.");
+    description=transactionNumber+" • "+t.paymentMethod+" • "+t.paidIntoAccountName+" • received "+money(t.amountPaid)+"\n";
+    if(kind==="Refund"){
+      if(amount>Math.min(t.amountPaid,invoice.amountPaid))return alert("The refund exceeds the payment.");
+      description+="Confirm "+money(amount)+" was returned to the customer using the original payment method. Reference "+proof+". EKOS records the payout. It cannot send funds.";
+      body.payoutConfirmed=true;
+    }else{
+      description+="Confirm this payment was recorded in error and no funds are retained. Reopen "+money(t.amountPaid)+" on this invoice?";
+      body.mistakeConfirmed=true;
+    }
+  }else if(kind==="Void invoice")description="Cancel the unpaid invoice for "+money(invoice.finalTotal)+" and release its packages for re-invoicing? Restore "+Number(invoice.pointsRedeemed||0)+" EK points.";
+  else if(kind==="Price")description="Change "+managerTrack+" from "+money(managerLine.rate)+" to "+money(amount)+" on this invoice only?";
+  else description="Replace the current discount with "+money(amount)+" on this invoice only?";
+  if(!window.confirm(kind+" • "+invoice.invoiceNumber+" • "+invoice.customerName+"\n"+description+"\nReason: "+body.reason))return;
+  let result;
+  try{
+    const response=await api.post("/api/pos/manager-action",body);
+    if(!response.data.success||!response.data.data?.invoice)throw Error("Unconfirmed result");
+    result=response.data;
+  }catch(err){
+    if(err.response?.data?.message)return alert(err.response.data.message);
+    resetSelection();
+    return alert("Result unknown. Check the journal and receipt before retrying. Do not pay twice.");
   }
-};
-
+  resetSelection();setInvoiceType("Shipping");setLoadedInvoice(result.data.invoice);
+  await Promise.all([loadDrawer(),loadTransactions(),loadDrawerHistory()]);
+  if(result.data.transactionNumber)setReceiptNumber(result.data.transactionNumber);
+  setAnalytics(null);
+  alert(result.message+"\n"+(result.data.journals||[result.data.journalEntryNumber]).join(" / ")+"\nReload before the next pickup.");
+}
+const [ekDiscountCategory, setEkDiscountCategory] = useState("");
+const ekBase = invoiceType==="Marketplace" && Number(loadedInvoice?.prePosDiscountTotal || 0) > 0
+  ? Number(loadedInvoice.prePosDiscountTotal)
+  : Number(loadedInvoice?.finalTotal || 0) + Number(loadedInvoice?.posDiscountAmount || 0);
 const applyDiscount = async () => {
   if (!loadedInvoice) {
     alert(
@@ -291,9 +347,19 @@ const applyDiscount = async () => {
     return;
   }
 
+  if(!canDiscount)return alert("This invoice is not eligible for a POS discount.");
   const numericDiscount =
     Number(discountAmount || 0);
 
+  if (!ekDiscountCategory || discountReason.trim().length < 3) {
+    alert("Select a category and give a specific reason.");
+    return;
+  }
+  if (!Number.isFinite(numericDiscount) || !Number.isFinite(ekBase) || numericDiscount >= ekBase ||
+      Math.abs(numericDiscount * 100 - Math.round(numericDiscount * 100)) > 0.000001) {
+    alert("Use a JMD discount below the invoice total with at most two decimal places.");
+    return;
+  }
   if (numericDiscount <= 0) {
     alert(
       "Enter a discount amount greater than zero."
@@ -324,20 +390,23 @@ const applyDiscount = async () => {
           invoiceNumber:
             loadedInvoice.invoiceNumber,
 
-          discountAmount:
-            numericDiscount,
+          expectedTotal: loadedInvoice.finalTotal,
+          expectedDiscount: loadedInvoice.posDiscountAmount || 0,
+          discountAmount: numericDiscount,
 
           reason:
-            discountReason.trim(),
+             "[" + ekDiscountCategory + "] " + discountReason.trim(),
         }
       );
 
+    setAmountTendered("");
     setLoadedInvoice(
       response.data.data.invoice
     );
 
     setDiscountAmount("");
     setDiscountReason("");
+    setEkDiscountCategory("");
 
     alert(
       response.data.message ||
@@ -354,36 +423,81 @@ const applyDiscount = async () => {
   }
 };
 
-const handleQuickAction = (
-  action
-) => {
-  if (action === "DISCOUNT") {
-    document
-      .getElementById(
-        "pos-discount-panel"
-      )
-      ?.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-
-    return;
+const [task,setTask]=useState("");
+const [receiptNumber,setReceiptNumber]=useState("");
+const [shiftNotes,setShiftNotes]=useState("");
+const [accountError,setAccountError]=useState(false);
+const pending=Boolean(pendingPayment);
+const canPay=Boolean(loadedInvoice && ["Unpaid","Partially Paid"].includes(loadedInvoice.status) && !pending);
+const canDiscount=can("pos_discount") && canPay && loadedInvoice.status==="Unpaid" && !Number(loadedInvoice.amountPaid) &&
+  (invoiceType==="Marketplace" || loadedInvoice.invoiceSource==="Packages");
+const validMoney=v=>/^\d+(\.\d{1,2})?$/.test(String(v)) && Number.isSafeInteger(Math.round(Number(v)*100));
+const taskLock=useRef(false);
+async function run(label,fn){
+  if(taskLock.current||posBusy||paymentInFlight.current)return;
+  taskLock.current=true;
+  setTask(label);
+  try{await fn();}catch(e){alert(e.response?.data?.message||e.message||"Action failed. Check the current record.");}
+  finally{taskLock.current=false;setTask("");}
+}
+function resetSelection(){
+  clearManager();
+  setInvoiceType("");setLoadedInvoice(null);setHandoverTrackingNumbers([]);setPickupTrackingNumbers([]);
+  setDiscountAmount("");setDiscountReason("");setEkDiscountCategory("");setActionReason("");setActionAmount("");
+  setAmountTendered("");setPaidIntoAccountName("");setPaidIntoAccountNumber("");setNotes("");setReceiptNumber("");setPaymentMethod("Cash");
+}
+async function handleQuickAction(action){
+  if(action==="CLEAR INVOICE"){resetSelection();setInvoiceNumber("");document.getElementById("pos-search").focus();return;}
+  if(action==="RELOAD"){await findInvoice();return;}
+  if(action==="RECEIPT"){document.getElementById("pos-receipts").scrollIntoView({block:"center"});document.getElementById("pos-receipts").focus();return;}
+  if(action==="EXACT"){setAmountTendered(currentInvoiceBalance.toFixed(2));return;}
+  if(action==="DISCOUNT"){
+    if(!canDiscount)return alert("Select an unpaid eligible invoice before payment.");
+    document.getElementById("pos-discount-panel").scrollIntoView({block:"center"});
+    document.getElementById("ek-category").focus();return;
   }
-
-  alert(
-    `${action} is unavailable for posted invoices. Use the controlled manager action where applicable.`
-  );
-};
-
-const printReceipt = () => {
-  if (!loadedInvoice) {
-    alert("Load an invoice first.");
-    return;
+  if(action==="EK POINTS"){
+    const raw=window.prompt("Customers need at least 500 points. How many whole EK Points should be redeemed on "+loadedInvoice.invoiceNumber+"?");
+    if(raw===null)return;
+    const points=Number(raw);
+    if(!Number.isSafeInteger(points)||points<=0||points>currentInvoiceBalance)return alert("Enter positive whole points within the outstanding balance.");
+    if(!window.confirm("Redeem up to "+points+" points on "+loadedInvoice.invoiceNumber+"? EKOS limits redemption to eligible revenue."))return;
+    try{
+      const result=await api.put("/api/invoices/"+encodeURIComponent(loadedInvoice.invoiceNumber)+"/apply-points",{pointsToRedeem:points});
+      if(!result.data?.success||!result.data.data?.invoiceNumber)throw Error("Unconfirmed redemption");
+      setAmountTendered("");setDiscountAmount("");setDiscountReason("");setEkDiscountCategory("");
+      setLoadedInvoice(result.data.data);setHandoverTrackingNumbers([]);
+      alert(result.data.message);
+    }catch(e){
+      resetSelection();
+      alert((e.response?.data?.message||"Redemption could not be confirmed.")+" Reload the invoice and check points before retrying.");
+    }
   }
-
-  window.print();
-};
-
+}
+async function printReceipt(){
+  const number=receiptNumber.trim();
+  if(!number)return alert("Select a recorded payment or enter its POS transaction number.");
+  const {data}=await api.get("/api/pos/receipt/"+encodeURIComponent(number));
+  const t=data?.data?.transaction;
+  if(!t||t.transactionNumber!==number||t.invoiceNumber!==loadedInvoice?.invoiceNumber||t.invoiceType!==invoiceType)
+    throw Error("Receipt does not match the loaded invoice.");
+  const frame=document.createElement("iframe");
+  frame.style.cssText="position:fixed;top:0;left:-10000px;width:300px;height:480px;border:0";
+  frame.title="POS receipt";
+  document.body.appendChild(frame);
+  const w=frame.contentWindow,d=frame.contentDocument;
+  d.title="Receipt "+number;
+  const receipt=d.createElement("div");
+  receipt.style.cssText="font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-width:72mm";
+  receipt.textContent=[data.data.businessName,t.branch,t.amountPaid<0?(number.startsWith("POS-REF-")?"REFUND RECEIPT":"PAYMENT VOID"):"PAYMENT RECEIPT",number,
+    new Date(t.createdAt).toLocaleString("en-JM",{timeZone:"America/Jamaica"}),"Invoice "+t.invoiceNumber,
+    t.customerName,"Method "+t.paymentMethod,t.amountPaid<0?"Adjustment":("Tendered "+money(t.amountTendered)),
+    (t.amountPaid<0?"Reversed ":"Paid ")+money(Math.abs(t.amountPaid)),"Change "+money(t.changeGiven),"Cashier "+t.cashierName].join("\n");
+  d.body.appendChild(receipt);
+  w.onafterprint=()=>setTimeout(()=>frame.remove(),100);
+  setTimeout(()=>frame.remove(),180000);
+  w.focus();w.print();
+}
 const getInvoiceBalance = (
   invoice = loadedInvoice
 ) => {
@@ -541,7 +655,9 @@ const currentInvoiceBalance =
           return;
         }
 
-                const selectedForHandover =
+                
+        if((amountTendered!==""&&!validMoney(amountTendered))|| (paymentMethod!=="Cash" && tendered>getInvoiceBalance(latestInvoice)))return alert("Enter a valid payment. Only cash can receive change.");
+        const selectedForHandover =
           invoiceType === "Shipping" ? handoverTrackingNumbers : [];
 
         if (selectedForHandover.length) {
@@ -558,6 +674,7 @@ const currentInvoiceBalance =
           }
         }
 
+        if(!window.confirm("Record "+money(tendered)+" tendered by "+paymentMethod+" for "+latestInvoice.invoiceNumber+" into "+paidIntoAccountName+"?"+(selectedForHandover.length?" Hand over "+selectedForHandover.join(", "):"")))return;
         request = savePendingPayment("POS", {
           invoiceType,
           invoiceNumber: latestInvoice.invoiceNumber,
@@ -608,7 +725,7 @@ const currentInvoiceBalance =
       setLoadedInvoice(data.invoice);
             setHandoverTrackingNumbers([]);
       setPickupTrackingNumbers([]);
-      setDrawer(data.drawer);
+      setDrawer(data.drawer);setReceiptNumber(data.transaction?.transactionNumber||"");
 
       setPaymentMethod("Cash");
       setAmountTendered("");
@@ -778,6 +895,9 @@ const currentInvoiceBalance =
       : loadedInvoice?.packages || [];
 
     return (
+    <fieldset className="ek-pos-page" disabled={Boolean(task||posBusy)} style={{border:0,padding:0,margin:0,minWidth:0}}>
+    {drawerStatus==="error"&&<button type="button" onClick={()=>run("Checking drawer",loadDrawer)}>Retry drawer status</button>}
+    {task && <div role="status">{task}…</div>}
     <div
             style={{
         width: "100%",
@@ -792,6 +912,7 @@ const currentInvoiceBalance =
         overflowX: "hidden",
       }}
     >
+        <style>{".ek-pos-page button:disabled{opacity:.5!important;cursor:not-allowed!important}.ek-pos-page button:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}"}</style>
         <h1
       style={{
         fontSize:
@@ -835,7 +956,7 @@ const currentInvoiceBalance =
           <button
             type="button"
             disabled={posBusy}
-            onClick={() => cashOutInvoice(true)}
+            onClick={() => run("Retrying",()=>cashOutInvoice(true))}
             style={buttonStyle}
           >
             {posBusy ? "Checking…" : "Retry saved payment"}
@@ -890,26 +1011,16 @@ const currentInvoiceBalance =
               gridTemplateColumns:
   isMobile
     ? "1fr"
-    : "1fr 150px 140px",
+    : "1fr 140px",
               gap: "12px",
             }}
           >
                         <input
               type="text"
-              placeholder="Scan Barcode / Enter Invoice Number"
+              id="pos-search" placeholder="Scan Barcode / Enter Invoice Number"
               value={invoiceNumber}
-              onChange={(event) =>
-                setInvoiceNumber(
-                  event.target.value
-                )
-              }
-              onKeyDown={(event) => {
-                if (
-                  event.key === "Enter"
-                ) {
-                  findInvoice();
-                }
-              }}
+              onChange={event=>{resetSelection();setInvoiceNumber(event.target.value);}}
+              onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();run("Finding invoice",findInvoice);}}}
               style={{
                 width: "100%",
                 minWidth: 0,
@@ -926,30 +1037,9 @@ const currentInvoiceBalance =
               }}
             />
 
-                       <input
-              type="number"
-              value="1"
-              readOnly
-              style={{
-                width: "100%",
-                minWidth: 0,
-                maxWidth: "100%",
-                padding: "16px",
-                fontSize: "18px",
-                borderRadius: "10px",
-                border:
-                  "2px solid #cbd5e1",
-                textAlign: "center",
-                background: "#fff7ed",
-                fontWeight: "bold",
-                boxSizing:
-                  "border-box",
-              }}
-            />
-
                         <button
               type="button"
-              onClick={findInvoice}
+              onClick={()=>run("Working",findInvoice)}
               style={{
                 width: "100%",
                 minWidth: 0,
@@ -1101,21 +1191,13 @@ const currentInvoiceBalance =
           }}
         >
           {[
-            "DELETE",
-            "DISCOUNT",
-            "-",
-            "+",
-            "QTY CHANGE",
-            "PRICE CHANGE",
+            "CLEAR INVOICE","DISCOUNT","EXACT","EK POINTS","RELOAD","RECEIPT"
           ].map((buttonLabel) => (
-            <button
-              type="button"
-              key={buttonLabel}
-              onClick={() =>
-                handleQuickAction(
-                  buttonLabel
-                )
-              }
+            <button type="button" key={buttonLabel}
+              disabled={!loadedInvoice || (buttonLabel==="DISCOUNT"&&!canDiscount) ||
+                (buttonLabel==="EXACT"&&!canPay || buttonLabel==="RECEIPT"&&!can("pos_receipts")) ||
+                (buttonLabel==="EK POINTS"&&(!can("invoices")||!canPay||invoiceType!=="Shipping"||loadedInvoice.invoiceSource!=="Packages"))}
+              onClick={()=>["EK POINTS","RELOAD"].includes(buttonLabel)?run(buttonLabel,()=>handleQuickAction(buttonLabel)):handleQuickAction(buttonLabel)}
               style={{
                 width: "100%",
                 minWidth: 0,
@@ -1171,6 +1253,19 @@ const currentInvoiceBalance =
     Discounts require the
     POS Discount permission and
     must be applied before payment.
+    <div style={{marginTop:10}}>
+      <label>Discount category{" "}
+        <select id="ek-category" style={inputStyle} disabled={!canDiscount || posBusy} value={ekDiscountCategory}
+          onChange={e=>setEkDiscountCategory(e.target.value)}>
+          <option value="">Choose a category</option>
+          {["Promotion","Loyalty courtesy","Service recovery","Volume","Other"].map(v=><option key={v}>{v}</option>)}
+        </select>
+      </label>
+      <p>Enter the full replacement discount in JMD. Use the points redemption option separately.</p>
+      {invoiceType==="Marketplace"&&<p>Marketplace discounts update invoice totals. Review the order journal separately.</p>}
+      {!can("pos_discount")&&<p>POS Discount permission required.</p>}
+      {loadedInvoice && <strong>Before discount JMD {ekBase.toFixed(2)} · Existing discount JMD {Number(loadedInvoice.posDiscountAmount||0).toFixed(2)} · Proposed total JMD {(ekBase-Number(discountAmount||loadedInvoice.posDiscountAmount||0)).toFixed(2)}</strong>}
+    </div>
   </div>
 
   <div
@@ -1230,11 +1325,8 @@ const currentInvoiceBalance =
 
   <button
     type="button"
-    onClick={applyDiscount}
-    disabled={
-      !loadedInvoice ||
-      posBusy
-    }
+    onClick={()=>run("Applying discount",applyDiscount)}
+    disabled={!canDiscount || posBusy}
     style={{
       ...buttonStyle,
       width: isMobile
@@ -1419,7 +1511,7 @@ const currentInvoiceBalance =
                                             {loadedInvoice.status === "Paid" && (
                         <button
                           type="button"
-                          onClick={confirmPaidPickup}
+                          onClick={()=>run("Working",confirmPaidPickup)}
                           disabled={
                             posBusy ||
                             Boolean(pendingPayment) ||
@@ -1448,10 +1540,10 @@ const currentInvoiceBalance =
                 {/* PAY BUTTON */}
         <button
           type="button"
-          onClick={() => cashOutInvoice()}
+          onClick={() => run("Payment",()=>cashOutInvoice())}
           disabled={
             posBusy ||
-            Boolean(pendingPayment) ||
+            Boolean(pendingPayment) || !canPay || !drawer || drawerStatus!=="ready" ||
             !loadedInvoice ||
             loadedInvoice.status ===
               "Paid"
@@ -1521,7 +1613,7 @@ const currentInvoiceBalance =
           </label>
 
           <input
-            type="number"
+            type="text" inputMode="decimal"
             value={amountTendered}
             onChange={(event) =>
               setAmountTendered(
@@ -1533,7 +1625,7 @@ const currentInvoiceBalance =
               loadedInvoice.status ===
                 "Paid"
             }
-            placeholder="Enter amount received"
+            placeholder="Enter amount or choose EXACT" min="0" step="0.01"
             style={{
               width: "100%",
               minWidth: 0,
@@ -1573,31 +1665,22 @@ const currentInvoiceBalance =
               "8",
               "9",
               "0",
-              "00",
+              "00", ".", "⌫",
               "Clear",
             ].map((key) => (
               <button
                 type="button"
                 key={key}
                 onClick={() => {
-                  if (
-                    key === "Clear"
-                  ) {
-                    setAmountTendered(
-                      ""
-                    );
-                  } else {
-                    setAmountTendered(
-                      (previous) =>
-                        `${previous || ""}${key}`
-                    );
-                  }
+                  setAmountTendered(old=>{
+                    const v=String(old);
+                    if(key==="Clear")return "";
+                    if(key==="⌫")return v.slice(0,-1);
+                    const next=key==="."&&!v?"0.":v+key;
+                    return /^\d+(\.\d{0,2})?$/.test(next)?next:v;
+                  });
                 }}
-                disabled={
-                  !loadedInvoice ||
-                  loadedInvoice.status ===
-                    "Paid"
-                }
+                disabled={!canPay}
                 style={{
                   width: "100%",
                   minWidth: 0,
@@ -1656,7 +1739,7 @@ const currentInvoiceBalance =
               >
                 Change:{" "}
                 {money(
-                  Math.max(
+                  paymentMethod!=="Cash"?0:Math.max(
                     Number(
                       amountTendered ||
                         0
@@ -1671,6 +1754,8 @@ const currentInvoiceBalance =
         </div>
 
                 {/* RECEIVE PAYMENT ACCOUNT */}
+        {accountError && <button type="button" onClick={()=>run("Reloading accounts",loadAccounts)}>Retry receiving accounts</button>}
+        <input placeholder="Payment notes" style={inputStyle} value={notes} onChange={e=>setNotes(e.target.value)}/>
         <div
           style={{
             width: "100%",
@@ -1746,8 +1831,7 @@ const currentInvoiceBalance =
             {accounts
               .filter(
                 (account) =>
-                  account.status ===
-                  "Active"
+                  account.status==="Active" && ["Cash","Bank"].includes(account.accountType) && account.currency==="JMD" && account.linkedChartAccountCode && !["1000","1020"].includes(account.linkedChartAccountCode)
               )
               .map((account) => (
                 <option
@@ -1802,7 +1886,7 @@ const currentInvoiceBalance =
           ].map((method) => (
             <button
               type="button"
-              key={method}
+              key={method} disabled={!canPay} aria-pressed={paymentMethod===method}
               onClick={() =>
                 setPaymentMethod(
                   method
@@ -1891,13 +1975,18 @@ const currentInvoiceBalance =
   }}
 >
   <h2>POS Controls</h2>
+  {user?.role!=="Admin"&&<p>Additional permissions may be needed for receipts, points, discounts, manager logs and shift reports.</p>}
 
-  <button onClick={printReceipt} style={buttonStyle}>
+  <label>Receipt transaction
+  <input id="pos-receipts" style={inputStyle} value={receiptNumber} placeholder="Select or enter POS transaction number" list="pos-numbers" onChange={e=>setReceiptNumber(e.target.value)}/>
+  </label>
+  <datalist id="pos-numbers">{transactions.filter(t=>loadedInvoice&&t.invoiceNumber===loadedInvoice.invoiceNumber&&t.invoiceType===invoiceType).map(t=><option key={t.transactionNumber} value={t.transactionNumber}>{money(t.amountPaid)} {t.paymentMethod}</option>)}</datalist>
+  <button type="button" disabled={!loadedInvoice||!can("pos_receipts")} onClick={()=>run("Printing receipt",printReceipt)} style={buttonStyle}>
     Print Receipt
   </button>
 
   <button
-    onClick={loadAnalytics}
+    disabled={!can("pos_shift_reports")} onClick={()=>run("Working",loadAnalytics)}
     style={{ ...buttonStyle, marginLeft: "8px", background: "#7c3aed" }}
   >
     Load Analytics
@@ -1914,7 +2003,8 @@ const currentInvoiceBalance =
 
   <hr style={{ margin: "16px 0" }} />
 
-  <h3>Shift Handover</h3>
+  <h3>Shift Handover</h3><p>Records the count. Drawer ownership stays with the current cashier.</p>
+  <input placeholder="Handover notes" style={inputStyle} value={shiftNotes} onChange={e=>setShiftNotes(e.target.value)}/>
 
     <input
     type="text"
@@ -1947,7 +2037,7 @@ const currentInvoiceBalance =
   />
 
   <button
-    onClick={recordShiftHandover}
+    disabled={!can("pos_shift_reports")} onClick={()=>run("Working",recordShiftHandover)}
     style={{ ...buttonStyle, background: "#f59e0b" }}
   >
     Save Handover
@@ -1955,80 +2045,36 @@ const currentInvoiceBalance =
 
   <hr style={{ margin: "16px 0" }} />
 
-  <h3>Manager Actions</h3>
-
-    <input
-    type="text"
-    placeholder="Reason"
-    value={actionReason}
-    onChange={(event) =>
-      setActionReason(
-        event.target.value
-      )
-    }
-    style={{
-      ...inputStyle,
-      marginBottom: "8px",
-    }}
-  />
-
-    <input
-    type="number"
-    placeholder="Amount"
-    value={actionAmount}
-    onChange={(event) =>
-      setActionAmount(
-        event.target.value
-      )
-    }
-    style={{
-      ...inputStyle,
-      marginBottom: "8px",
-    }}
-  />
-
-  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-    <button onClick={() => logPOSAction("Manager Override")} style={buttonStyle}>
-      Override
-    </button>
-
-        <button
-      type="button"
-      onClick={() =>
-        handleQuickAction(
-          "DISCOUNT"
-        )
-      }
-      disabled={!loadedInvoice}
-      style={{
-        ...buttonStyle,
-        opacity:
-          loadedInvoice
-            ? 1
-            : 0.6,
-        cursor:
-          loadedInvoice
-            ? "pointer"
-            : "not-allowed",
-      }}
-    >
-      Discount
-    </button>
-
-    <button
-      onClick={() => logPOSAction("Void")}
-      style={{ ...buttonStyle, background: "#dc2626" }}
-    >
-      Void
-    </button>
-
-    <button
-      onClick={() => logPOSAction("Refund")}
-      style={{ ...buttonStyle, background: "#ea580c" }}
-    >
-      Refund
-    </button>
-  </div>
+  <h3>Manager actions</h3>
+  <p>Sign in as an authorized manager and load a package invoice. Each approval applies once to this invoice.</p>
+  <label>Action
+    <select style={inputStyle} value={managerMode} onChange={e=>{setManagerMode(e.target.value);clearManager();setReceiptNumber("");}}>
+      <option value="Discount">Override — approve discount</option>
+      <option value="Price">Override — change package price</option>
+      <option value="Void invoice">Void unpaid invoice</option>
+      <option value="Void payment">Void mistaken payment</option>
+      <option value="Refund">Refund — full or partial</option>
+    </select>
+  </label>
+  {managerMode==="Price"&&<select aria-label="Package price" value={managerTrack} style={inputStyle} onChange={e=>setManagerTrack(e.target.value)}>
+    <option value="">Select package</option>
+    {loadedInvoice?.packages?.map(p=><option key={p.trackingNumber} value={p.trackingNumber}>{p.trackingNumber} · {money(p.rate)}</option>)}
+  </select>}
+  {["Refund","Void payment"].includes(managerMode)&&<>
+    <label>Original payment
+      <input style={inputStyle} list="manager-payments" placeholder="Original POS transaction number" value={receiptNumber} onChange={e=>setReceiptNumber(e.target.value)}/>
+    </label>
+    <datalist id="manager-payments">{originalPayments.map(t=><option key={t.transactionNumber} value={t.transactionNumber}>{money(t.amountPaid)} {t.paymentMethod}</option>)}</datalist>
+  </>}
+  {!managerMode.startsWith("Void")&&<input style={inputStyle} placeholder={managerMode==="Price"?"New package price (JMD)":managerMode==="Refund"?"Amount returned (JMD)":"New total discount (JMD)"} type="number" min="0.01" step="0.01" value={actionAmount} onChange={e=>setActionAmount(e.target.value)}/>}
+  {managerMode==="Refund"&&<>
+    <p>Only record a completed payout. Use the original payment method and one unique reference per payout. This button does not send money.</p>
+    <input style={inputStyle} placeholder="Cash voucher or bank refund reference" value={proof} onChange={e=>setProof(e.target.value)}/>
+  </>}
+  <input style={inputStyle} maxLength={240} placeholder="Reason for manager action" value={actionReason} onChange={e=>setActionReason(e.target.value)}/>
+  <button type="button" style={{...buttonStyle,marginTop:8,background:managerMode.startsWith("Void")?"#b91c1c":"#124588"}} disabled={!managerAllowed} onClick={()=>run("Posting manager action",submitManager)}>
+    {managerMode.startsWith("Void")?"Void":managerMode==="Refund"?"Refund":"Override"}
+  </button>
 </div>
 
       {/* DRAWER INFO */}
@@ -2099,7 +2145,7 @@ const currentInvoiceBalance =
         />
 
         <button
-          onClick={closeDrawer}
+          disabled={drawerStatus!=="ready"||pending} onClick={()=>run("Working",closeDrawer)}
           style={{
             background: "#dc2626",
             color: "white",
@@ -2133,7 +2179,7 @@ const currentInvoiceBalance =
       />
 
       <button
-        onClick={openDrawer}
+        disabled={drawerStatus!=="ready"||pending} onClick={()=>run("Working",openDrawer)}
         style={{
           width: "100%",
           background: "#16a34a",
@@ -2154,7 +2200,7 @@ const currentInvoiceBalance =
       </div>
     </div>
   </div>
-);
+</fieldset>);
 }
 
 export default POS;
