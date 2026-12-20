@@ -9,10 +9,51 @@ function download(rows,file){
 }
 const control={padding:9,border:"1px solid #a4b6ca",borderRadius:7,background:"#fff",color:"#133759",margin:3,maxWidth:"100%"};
 const primary={...control,color:"white",background:"#0c4687"};
+const categories=["Possible manual points deduction after checkout","Explained by EK Points","Explained by customer discount","Historical records incomplete","Possible opening balance difference","Supporting evidence unavailable","Further investigation required","Clear classification"];
+const benefits=["Unknown","Discount on invoice","Refund or credit provided","No benefit provided"];
+function Register({items,archive,load,busy}){
+ const [category,C]=useState(categories[0]),[benefit,B]=useState(benefits[0]),[note,N]=useState(""),[keys,K]=useState([]),[error,E]=useState(""),[query,Q]=useState("");
+ const lock=useRef(false),manual=category===categories[0];
+ const candidates=items.filter(i=>!i.done&&(!manual||["Balance","Points"].includes(i.kind))&&(category!==categories[4]||i.kind==="Balance")&&(category!==categories[7]||i.exception));
+ const lower=candidates.filter(i=>!i.exception&&i.kind==="Balance"&&i.live<i.net);
+ const selected=candidates.filter(i=>keys.includes(i.key));
+ const visible=candidates.filter(i=>[i.id,i.kind,i.customer,i.detail,i.exception?.category].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+ function exportLog(){
+ const rows=[["Key","Current review","Finding","Event","Category","Customer outcome","Note","Timestamp UTC","Reviewer","ID","Batch","Source signature"]];
+ for(const i of [...items,...archive]){
+ const history=[...(i.exceptions||[]),...(i.events||[])] .sort((a,b)=>String(a.at).localeCompare(String(b.at)));
+ for(const e of history.length?history:[{}])rows.push([i.key||i._id,!i.key?"Archived":i.done?"Reviewed":i.exception?.signature&&i.exception.signature!==i.signature?"Changed":i.exception?"Open with note":"Open",e.source||i.detail,e.category?"Classification":e.at?e.done?"Confirmed":"Reopened":"",e.category,e.benefit,e.note,e.at,e.name,e.actor,e.batchId,e.signature]);
+ }
+ download(rows,"EKOS-2026-exceptions");
+ }
+ async function save(){
+ if(lock.current||!selected.length||!window.confirm("Save notes on "+selected.length+" open checks?\n"+category+"\n"+note+"\nNo balance, invoice, payment or approval changes."))return;
+ lock.current=true;busy(true);E("");
+ try{await api.post(url+"/exceptions",{category,benefit,note,rows:selected.map(({key,revision,signature})=>({key,revision,signature}))});await load()}
+ catch(e){E(e.response?.data?.message||"Save unconfirmed. Refresh and check the export.")}
+ finally{busy(false);lock.current=false}
+ }
+ return <details style={{...control,padding:14}}>
+ <summary style={{fontWeight:700,cursor:"pointer"}}>Historical Exceptions Register · {items.filter(i=>i.exception).length} classified · {items.filter(i=>!i.done).length} open</summary>
+ <p>Notes keep checks open. A manual deduction can leave the live balance below recorded history. Confirm separately whether the customer received a discount, refund or credit. Never deduct the points again based on this report.</p>
+ <button style={control} type="button" onClick={exportLog}>Export register and history</button>
+ <div><label>Classification <select style={control} value={category} onChange={e=>{C(e.target.value);K([]);N("");B(benefits[0]);Q("");E("")}}>{categories.map(c=><option key={c}>{c}</option>)}</select></label></div>
+ {manual&&<><label>Customer outcome <select style={control} disabled={keys.length>1} value={benefit} onChange={e=>B(e.target.value)}>{benefits.map(c=><option key={c}>{c}</option>)}</select></label>
+ <button type="button" style={control} disabled={!lower.length||lower.length>100} onClick={()=>{Q("");K(lower.map(i=>i.key));B("Unknown");N("Management reports that points were sometimes removed manually after checkout. Possible cause only. Individual transactions and customer benefit remain unverified.")}}>Select all {lower.length} unclassified lower balances</button></>}
+ <div><input style={control} placeholder="Search checks or category" value={query} onChange={e=>Q(e.target.value)}/><button type="button" style={control} onClick={()=>{K([]);N("");B("Unknown")}}>Clear selection</button></div>
+ <div style={{maxHeight:250,overflow:"auto"}}>{visible.map(i=><label key={i.key} style={{display:"block",padding:7,borderBottom:"1px solid #ddd",overflowWrap:"anywhere"}}><input type="checkbox" checked={keys.includes(i.key)} onChange={e=>{K(e.target.checked?[i.key]:keys.filter(k=>k!==i.key));if(e.target.checked){N("");B("Unknown")}}}/> {i.kind} · {i.id} · {i.detail} {i.exception&&<strong> · {i.exception.category} · {i.exception.benefit} {i.exception.note}</strong>}</label>)}</div>
+ <p>Selected across filters ({selected.length}) · {selected.map(i=>i.id).join(", ")}</p>
+ <textarea style={{...control,width:"95%"}} placeholder="Explanation or evidence reference" maxLength={500} value={note} onChange={e=>N(e.target.value)}/>
+ <button style={primary} type="button" disabled={!selected.length||note.trim().length<5} onClick={save}>Save {selected.length} review notes</button>
+ {error&&<p role="alert">{error}</p>}
+ <p>To resolve a documented check, clear its classification with a reason, then use the individual review below. Earlier notes remain in the export.</p>
+ </details>
+}
+
 function Batch({items,load,today,busy}){
  const [draft,D]=useState({}),[note,N]=useState(""),[plan,P]=useState(null),[msg,M]=useState("");
  const lock=useRef(false);
- const journal=items.filter(x=>x.verified&&!x.done),points=items.filter(x=>x.eligible&&!x.done),options=[...journal,...points];
+ const journal=items.filter(x=>x.verified&&!x.done&&!x.exception),points=items.filter(x=>x.eligible&&!x.done&&!x.exception),options=[...journal,...points];
  const selected=options.filter(x=>draft[x.key]?.use);
  const rows=selected.map(x=>({key:x.key,revision:x.revision,signature:x.signature,note:x.verified?note:draft[x.key].note,activityDate:draft[x.key].date}));
  const gaps=new Map();
@@ -77,7 +118,7 @@ function Desk(){
  }
  useEffect(()=>{D(null);F("Active");G("All");S("");P(0);load();return()=>{seq.current++}},[mode,year]);
  const all=data?.items||[],today=data?.today||"",preview=!historical&&today<year+"-01-01";
- const status=i=>i.stale?"Changed":i.done?"Complete":historical?"Review":i.available>today?"Upcoming":i.date<today?"Overdue":"Due";
+ const status=i=>i.exception?i.exception.signature===i.signature?"Documented":"Changed":i.stale?"Changed":i.done?"Complete":historical?"Review":i.available>today?"Upcoming":i.date<today?"Overdue":"Due";
  const active=all.filter(i=>!i.done&&(historical||i.available<=today));
  const list=all.filter(i=>(filter==="All"||(filter==="Active"?(preview||active.includes(i)):status(i)===filter))&&(group==="All"||(i.freq||i.kind)===group)&&[i.id,i.label,i.date,i.customer,i.detail,i.journals,i.events.at(-1)?.note].join(" ").toLowerCase().includes(search.toLowerCase()));
  const pageIndex=Math.min(page,Math.max(0,Math.ceil(list.length/12)-1));
@@ -97,10 +138,10 @@ function Desk(){
   finally{lock.current=false}
  }
  function audit(){
-  const rows=[["Key","Current status","Task or finding","Journal candidates","Action","Timestamp UTC","By","Evidence","Invoice","Customer","Signed points","Verified date","Batch","Actor ID","Impact","Current check"]];
+  const rows=[["Key","Current status","Task or finding","Journal candidates","Action","Timestamp UTC","By","Evidence","Invoice","Customer","Signed points","Verified date","Batch","Actor ID","Impact","Current check","Classification","Customer outcome"]];
   for(const i of [...all,...(data.archive||[])]){
-   const events=i.events.length?i.events:[{}];
-   for(const e of events)rows.push([i.key||i._id,i.key?status(i):"Archived • source changed",e.source||i.label||i.detail,i.journals,e.at?(e.done?"Confirmed":"Reopened"):"",e.at,e.name,e.note,e.invoice,e.customer,e.points,e.activityDate,e.batchId,e.actor,e.impact&&JSON.stringify(e.impact),i.assessment]);
+   const events=[...(i.events||[]),...(i.exceptions||[])];if(!events.length)events.push({});
+   for(const e of events)rows.push([i.key||i._id,i.key?status(i):"Archived • source changed",e.source||i.label||i.detail,i.journals,e.category?"Classification":e.at?(e.done?"Confirmed":"Reopened"):"",e.at,e.name,e.note,e.invoice,e.customer,e.points,e.activityDate,e.batchId,e.actor,e.impact&&JSON.stringify(e.impact),i.assessment,e.category,e.benefit]);
   }
   download(rows,"EKOS-"+(historical?"2026-review":year+"-routine"));
  }
@@ -120,17 +161,18 @@ function Desk(){
  {historical&&<p>{approved.length} approved reconstructions · {approved.reduce((n,i)=>n-i.points,0).toLocaleString()} points redeemed · {data.archive.length} archived reviews</p>}
  <div><button type="button" style={control} onClick={audit}>Export all and audit trail</button>
  {historical&&<button type="button" disabled={!approved.length} style={control} onClick={()=>download([["Date","Invoice","Customer","Signed points","Evidence","Approved by"],...approved.map(i=>{const e=i.events.at(-1);return [e.activityDate,i.id,i.customer,i.points,e.note,e.name]})],"EKOS-2026-approved-reconstructions")}>Export approved reconstructions</button>}</div>
+ {historical&&<Register key={"register"+version} items={all} archive={data.archive||[]} busy={B} load={load}/> }
  {historical&&<Batch key={version} items={all} today={today} load={load} busy={B}/>}
- <select aria-label="Status" style={control} value={filter} onChange={e=>{F(e.target.value);P(0)}}>{["Active","All","Complete",...(historical?["Review","Changed"]:["Overdue","Due","Upcoming"])].map(x=><option key={x} value={x}>{preview&&x==="Active"?"Preview":x}</option>)}</select>
+ <select aria-label="Status" style={control} value={filter} onChange={e=>{F(e.target.value);P(0)}}>{["Active","All","Complete",...(historical?["Review","Documented","Changed"]:["Overdue","Due","Upcoming"])].map(x=><option key={x} value={x}>{preview&&x==="Active"?"Preview":x}</option>)}</select>
  <select aria-label="Category" style={control} value={group} onChange={e=>{G(e.target.value);P(0)}}>{["All",...new Set(all.map(i=>i.kind||i.freq))].map(x=><option key={x}>{x}</option>)}</select>
  <input style={control} placeholder="Search date, ID or task" value={search} onChange={e=>{S(e.target.value);P(0)}}/>
  <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:660,textAlign:"left"}}><thead><tr>{[historical?"Reference":"Target",historical?"Evidence to review":"Task","Status","Action"].map(x=><th key={x}>{x}</th>)}</tr></thead>
  <tbody>{list.slice(pageIndex*12,pageIndex*12+12).map(i=><tr key={i.key}>
  <td style={{padding:9,maxWidth:215,overflowWrap:"anywhere"}}><strong>{i.freq||i.kind}</strong><br/>{i.date||i.id}</td>
  <td style={{whiteSpace:"normal",padding:8,overflowWrap:"anywhere",maxWidth:440}}>{i.detail||i.label} {i.path&&<a href={i.path} target="_blank" rel="noreferrer">Open module</a>}
- {i.assessment&&<div>{i.assessment}</div>}{i.journals&&<div>Check {i.journals}</div>}{!!i.events.length&&<details><summary>History ({i.events.length})</summary>{i.events.map((e,j)=><p key={j}>{e.at} · {e.name} · {e.done?"Confirmed":"Reopened"} · {e.note} {e.batchId}</p>)}</details>}</td>
+ {i.exception&&<div><strong>{i.exception.category}</strong> {i.exception.benefit} · {i.exception.note}</div>}{i.assessment&&<div>{i.assessment}</div>}{i.journals&&<div>Check {i.journals}</div>}{!!i.events.length&&<details><summary>History ({i.events.length})</summary>{i.events.map((e,j)=><p key={j}>{e.at} · {e.name} · {e.done?"Confirmed":"Reopened"} · {e.note} {e.batchId}</p>)}</details>}</td>
  <td style={{color:i.done?"#00634d":"#904100"}}>{status(i)}</td>
- <td><button type="button" style={control} disabled={!historical&&i.available>today} onClick={()=>save(i)}>{i.done?"Reopen":i.eligible?"Preview & approve":historical?"Record review":"Complete"}</button></td></tr>)}</tbody></table></div>
+ <td><button type="button" style={control} disabled={!!i.exception||(!historical&&i.available>today)} onClick={()=>save(i)}>{i.exception?"See register":i.done?"Reopen":i.eligible?"Preview & approve":historical?"Record review":"Complete"}</button></td></tr>)}</tbody></table></div>
  <button type="button" style={control} disabled={!pageIndex} onClick={()=>P(pageIndex-1)}>Previous</button> {list.length?pageIndex*12+1:0}–{Math.min(list.length,pageIndex*12+12)} of {list.length} <button type="button" style={control} disabled={(pageIndex+1)*12>=list.length} onClick={()=>P(pageIndex+1)}>Next</button>
  </>}</fieldset>{busy&&<p>Loading…</p>}</>}
  </section>
