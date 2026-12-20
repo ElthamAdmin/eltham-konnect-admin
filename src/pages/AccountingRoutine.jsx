@@ -104,6 +104,54 @@ function Batch({items,load,today,busy}){
  </details>
 }
 
+function YearEnd({data,save,busy,load}){
+ const [picked,set]=useState([]),[error,E]=useState(""),lock=useRef(false);
+ const {years,periods,checks}=data.yearEnd,items=data.items;
+ const available=items.filter(i=>i.suggestion),choice=available.filter(i=>picked.includes(i.key));
+ const open=items.filter(i=>!i.done),changed=items.filter(i=>i.stale||i.exception&&i.signature!==i.exception.signature);
+ const fy=y=>years.find(x=>x.fiscalYear===y);
+ const month=(y,m)=>{const a=periods.filter(x=>x.fiscalYear===y&&x.periodMonth===m);return a.length===1?a[0]:null};
+ const months=Array.from({length:12},(_,n)=>month(2026,n+1));
+ const closed=months.filter((x,n)=>x&&x.startDate==="2026-"+String(n+1).padStart(2,"0")+"-01"&&x.endDate===new Date(Date.UTC(2026,n+1,0)).toISOString().slice(0,10)&&["Closed","Locked"].includes(x.status)&&x.allowPosting===false&&x.validationStatus==="Passed").length;
+ const jan=month(2027,1);
+ const ready=[fy(2027),jan].every(x=>x?.status==="Open"&&x.allowPosting===true&&x.startDate==="2027-01-01")&&jan.endDate==="2027-01-31"&&fy(2027).endDate==="2027-12-31";
+ const label=i=>i.done?"Reviewed":i.exception?i.exception.category:"Unclassified";
+ const status=x=>x?x.status+" · posting "+(x.allowPosting===true?"enabled":x.allowPosting===false?"blocked":"unknown"):"Missing or ambiguous";
+ const groups=[...new Set(available.map(x=>x.suggestion))];
+ async function submit(){
+ if(lock.current||!choice.length||!window.confirm("Save "+choice.length+" classification notes? All checks stay open. No postings or customer changes."))return;
+ lock.current=true;busy(true);E("");
+ try{await api.post(url+"/year-notes",{rows:choice.map(i=>({key:i.key,signature:i.signature,revision:i.revision,category:i.suggestion}))});await load()}
+ catch(e){E(e.response?.data?.message||"Save unconfirmed. Refresh before retrying.")}
+ finally{lock.current=false;busy(false)}
+ }
+ function report(){
+ const rows=[["2026 management exceptions","Snapshot UTC",new Date().toISOString()],["Scope","All entities. Balance differences reflect current activity across years. Checks may overlap."],["Open",open.length,"Changed",changed.length,"Unclassified",open.filter(x=>!x.exception).length],["Validated closed months",closed,"2026 fiscal year",status(fy(2026)),"2027 fiscal year",status(fy(2027)),"January",status(jan)],["Month","Status","Validation","Warnings","Errors"]];
+ months.forEach((x,n)=>rows.push([n+1,status(x),x?.validationStatus,x?.validationWarnings?.join(" / "),x?.validationErrors?.join(" / ")]));
+ rows.push(["Verification","Status","Reviewer","Evidence","UTC"]);
+ for(const c of checks){const e=c.events.at(-1);rows.push([c.label,c.done?"Confirmed":"Pending",e?.name,e?.note,e?.at])}
+ rows.push(["Key","Review","Classification","Suggested only","Finding","Check","AR gap JMD","Live points","History points","Reviewer","Note","Customer outcome","UTC","Batch"]);
+ for(const i of items){const e=i.exception||i.events.at(-1);rows.push([i.key,changed.includes(i)?"Changed":i.done?"Reviewed":"Open",label(i),i.suggestion,i.detail,i.assessment,i.gapJMD,i.live,i.net,e?.name,e?.note,e?.benefit,e?.at,e?.batchId])}
+ download(rows,"EKOS-2026-management-exceptions");
+ }
+ return <section style={{...control,padding:14}}>
+ <h3>2026 close and 2027 opening</h3>
+ <p><strong>{closed}/12 validated closed months</strong> · 2026 fiscal year {status(fy(2026))}</p>
+ <p>2027 fiscal year {status(fy(2027))} · January {status(jan)} · <strong>{ready?"Posting settings open":"Check posting settings"}</strong></p>
+ <p>{open.length} open · {open.filter(i=>!i.exception).length} unclassified · {changed.length} changed. Notes preserve outstanding issues. Review their financial impact before closing.</p>
+ <button type="button" style={primary} onClick={report}>Export management report</button>
+ <details><summary>Review suggested classifications ({available.length})</summary>
+ <p>Amount matches are numerical clues only. Existing notes are excluded. Each selection saves a note and leaves the check open.</p>
+ <button style={control} type="button" onClick={()=>set(available.slice(0,200).map(i=>i.key))}>Select {Math.min(200,available.length)} suggestions</button>
+ <button style={control} type="button" onClick={()=>set([])}>Clear</button>
+ {groups.map(g=>{const a=available.filter(i=>i.suggestion===g);return <details key={g}><summary>{g} · {a.length}</summary><div style={{maxHeight:220,overflow:"auto"}}>{a.map(i=><label key={i.key} style={{display:"block",padding:6,overflowWrap:"anywhere"}}><input type="checkbox" checked={picked.includes(i.key)} onChange={e=>set(e.target.checked?[...picked,i.key]:picked.filter(k=>k!==i.key))}/> {i.key} · {i.detail} {i.assessment}</label>)}</div></details>})}
+ <button style={primary} type="button" disabled={!choice.length||choice.length>200} onClick={submit}>Save {choice.length} open review notes</button>{error&&<p role="alert">{error}</p>}</details>
+ <details><summary>Period status and verification checklist · {checks.filter(c=>c.done).length}/7 confirmed</summary>
+ <p>Use Close Period for actual validation and closure. Record evidence here from 1 January 2027. Recheck after any changes.</p>
+ {months.map((x,n)=><div key={n}>2026-{String(n+1).padStart(2,"0")} · {status(x)} · {x?.validationStatus} {x?.validationErrors?.join(" / ")} {x?.validationWarnings?.join(" / ")}</div>)}
+ {checks.map(c=><p key={c.key}><strong>{c.opening?"Opening":"Close"}</strong> · {c.label} <button style={control} type="button" disabled={!c.done&&data.today<c.available} onClick={()=>save(c)}>{c.done?"Reopen":"Record verification"}</button> {c.events.at(-1)?.note}</p>)}</details></section>
+}
+
 function Desk(){
  const start=Math.max(2027,Number(new Date(Date.now()-18000000).toISOString().slice(0,4)));
  const [version,V]=useState(0);
@@ -125,7 +173,7 @@ function Desk(){
  const approved=all.filter(i=>i.done&&i.eligible&&i.events.at(-1)?.points<0);
  async function save(i){
   if(lock.current)return;
-  const action=i.done?"Reopen":i.eligible?"Approve reconstructed redemption":historical?"Record review":"Mark complete";
+  const action=i.done?"Reopen":i.key.startsWith("Y/")?"Record verification":i.eligible?"Approve reconstructed redemption":historical?"Record review":"Mark complete";
   const note=window.prompt(action+"\n"+(i.detail||i.label)+"\nEnter supporting document references, amount where relevant, or reason for reopening.");
   if(note==null)return;
   if(note.trim().length<5)return E("Provide at least five characters of evidence or a reason.");
@@ -161,6 +209,7 @@ function Desk(){
  {historical&&<p>{approved.length} approved reconstructions · {approved.reduce((n,i)=>n-i.points,0).toLocaleString()} points redeemed · {data.archive.length} archived reviews</p>}
  <div><button type="button" style={control} onClick={audit}>Export all and audit trail</button>
  {historical&&<button type="button" disabled={!approved.length} style={control} onClick={()=>download([["Date","Invoice","Customer","Signed points","Evidence","Approved by"],...approved.map(i=>{const e=i.events.at(-1);return [e.activityDate,i.id,i.customer,i.points,e.note,e.name]})],"EKOS-2026-approved-reconstructions")}>Export approved reconstructions</button>}</div>
+ {historical&&(data.yearEnd?<YearEnd key={"close"+version} data={data} save={save} busy={B} load={load}/>:<p>Refresh after backend deployment to see year-end checks.</p>)}
  {historical&&<Register key={"register"+version} items={all} archive={data.archive||[]} busy={B} load={load}/> }
  {historical&&<Batch key={version} items={all} today={today} load={load} busy={B}/>}
  <select aria-label="Status" style={control} value={filter} onChange={e=>{F(e.target.value);P(0)}}>{["Active","All","Complete",...(historical?["Review","Documented","Changed"]:["Overdue","Due","Upcoming"])].map(x=><option key={x} value={x}>{preview&&x==="Active"?"Preview":x}</option>)}</select>
