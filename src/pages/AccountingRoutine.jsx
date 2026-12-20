@@ -9,14 +9,69 @@ function download(rows,file){
 }
 const control={padding:9,border:"1px solid #a4b6ca",borderRadius:7,background:"#fff",color:"#133759",margin:3,maxWidth:"100%"};
 const primary={...control,color:"white",background:"#0c4687"};
+function Batch({items,load,today,busy}){
+ const [draft,D]=useState({}),[note,N]=useState(""),[plan,P]=useState(null),[msg,M]=useState("");
+ const lock=useRef(false);
+ const journal=items.filter(x=>x.verified&&!x.done),points=items.filter(x=>x.eligible&&!x.done),options=[...journal,...points];
+ const selected=options.filter(x=>draft[x.key]?.use);
+ const rows=selected.map(x=>({key:x.key,revision:x.revision,signature:x.signature,note:x.verified?note:draft[x.key].note,activityDate:draft[x.key].date}));
+ const gaps=new Map();
+ for(const x of items.filter(x=>x.kind==="Balance"||x.eligible)){
+  const id=x.customer||x.id;
+  if(!gaps.has(id))gaps.set(id,{id,live:x.live,net:x.net,approved:0});
+  if(x.eligible&&x.done)gaps.get(id).approved+=x.points;
+ }
+ const gapRows=[...gaps.values()].map(x=>[x.id,x.live,x.net,x.approved,x.net+x.approved,x.live==null?"Unknown":x.live-x.net-x.approved]);
+ const heads=["Customer","Live","Recorded","Approved changes","Reconstructed","Unexplained"];
+ function change(x,patch){P(null);M("");D({...draft,[x.key]:{...draft[x.key],...patch}})}
+ async function submit(confirm){
+  if(lock.current||confirm&&!window.confirm("Approve "+rows.length+" reviews and retain the evidence? This changes only the review schedule."))return;
+  lock.current=true;busy(true);M("");
+  try{
+   const {data}=await api.post(url+"/bulk",{rows,action:confirm?"confirm":"preview",time:plan?.time,proof:plan?.proof});
+   if(confirm){P(null);D({});N("");window.alert("Saved "+data.count+" reviews · "+data.batchId);await load()}
+   else P(data);
+  }catch(e){P(null);M(e.response?.data?.message||"Request unconfirmed. Refresh and check the audit trail.")}
+  finally{busy(false);lock.current=false}
+ }
+ return <details style={{...control,padding:14,margin:"12px 0"}}>
+ <summary style={{cursor:"pointer",fontWeight:700}}>Bulk review · {journal.length} matched journal pairs · {points.length} redemptions awaiting evidence</summary>
+ <p>All pages and categories are included. Only the review schedule changes. Financial impact JMD 0.00 · Live points change 0. Journal links and closed periods stay unchanged.</p>
+ <details><summary>Balance differences and possible opening balances</summary>
+ <p>Unexplained = live minus reconstructed history across all dates. Missing activity or an opening balance could explain a difference. A zero difference alone cannot verify a redemption.</p>
+ <button type="button" style={control} onClick={()=>download([heads,...gapRows],"EKOS-balance-checks")}>Export balance checks</button>
+ <div style={{overflow:"auto",maxHeight:270}}><table><thead><tr>{heads.map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{gapRows.map(r=><tr key={r[0]}>{r.map((x,i)=><td key={i}>{x??"Missing"}</td>)}</tr>)}</tbody></table></div></details>
+ <p>{items.filter(i=>i.kind==="Ledger"&&!i.done&&!i.verified).length} other journal checks require individual review. See Ledger below for reasons.</p>
+ {!!journal.length&&<><button type="button" style={control} onClick={()=>{P(null);D({...draft,...Object.fromEntries(journal.map(x=>[x.key,{use:true}]))})}}>Select matched journals</button>
+ <input style={control} placeholder="Journal review evidence" value={note} onChange={e=>{N(e.target.value);P(null)}}/></>}
+ <p>Select only supported records. For each redemption enter its verified date and evidence reference. Refreshing or leaving this view clears unsaved selections.</p>
+ <div style={{maxHeight:330,overflow:"auto"}}>{options.map(x=>{
+ const d=draft[x.key]||{};
+ return <div key={x.key} style={{padding:8,borderBottom:"1px solid #ccd9e5",overflowWrap:"anywhere"}}>
+ <label><input type="checkbox" checked={!!d.use} onChange={e=>change(x,{use:e.target.checked})}/> {x.id} · {x.assessment||x.detail}</label>
+ {x.eligible&&d.use&&<div>Invoice dated {x.invoiceDate} <label>Redeemed <input type="date" style={control} min={x.invoiceDate} max={today<"2026-12-31"?today:"2026-12-31"} value={d.date||""} onChange={e=>change(x,{date:e.target.value})}/></label>
+ <input style={control} placeholder="Receipt or evidence reference" value={d.note||""} onChange={e=>change(x,{note:e.target.value})}/></div>}</div>})}</div>
+ <button type="button" style={control} onClick={()=>{P(null);D({});N("");M("")}}>Clear selection</button>
+ <button type="button" style={primary} disabled={!rows.length} onClick={()=>submit(false)}>Preview {rows.length} reviews</button>
+ {msg&&<p role="alert">{msg}</p>}
+ {plan&&<><h3>Review before approval</h3>
+ <p>{plan.changes.length} records · {plan.changes.reduce((n,x)=>n+(x.points||0),0)} points in the separate schedule · JMD 0.00 posted</p>
+ {plan.impact.map(x=><p key={x.customer}><strong>{x.customer}</strong> · Live {x.live} · History including prior approvals {x.recorded+x.previous} → {x.after} · Unexplained {x.gap} {x.after<0&&<strong> · Warning, negative history</strong>}</p>)}
+ <div style={{maxHeight:250,overflow:"auto"}}>{plan.changes.map(c=><p key={c.key}>{c.invoice} · {c.source} · {c.activityDate} {c.note}</p>)}</div>
+ <button type="button" style={primary} onClick={()=>submit(true)}>Approve {rows.length} reviews</button>
+ <button type="button" style={control} onClick={()=>P(null)}>Cancel preview</button></>}
+ </details>
+}
+
 function Desk(){
  const start=Math.max(2027,Number(new Date(Date.now()-18000000).toISOString().slice(0,4)));
+ const [version,V]=useState(0);
  const [year,Y]=useState(start),[mode,M]=useState("routine"),[data,D]=useState(null),[open,O]=useState(false),[error,E]=useState(""),[busy,B]=useState(false);
  const [filter,F]=useState("Active"),[group,G]=useState("All"),[search,S]=useState(""),[page,P]=useState(0);
  const lock=useRef(false),seq=useRef(0),historical=mode==="history";
  async function load(){
   const id=++seq.current;B(true);E("");
-  try{const r=await api.get(url,{params:{year,mode}});if(!Array.isArray(r.data?.items))throw Error();if(id===seq.current)D(r.data)}
+  try{const r=await api.get(url,{params:{year,mode}});if(!Array.isArray(r.data?.items))throw Error();if(id===seq.current){D(r.data);V(v=>v+1)}}
   catch(e){if(id===seq.current){D(null);E(e.response?.data?.message||"Could not load Finance review. Check backend deployment and refresh.")}}
   finally{if(id===seq.current)B(false)}
  }
@@ -42,10 +97,10 @@ function Desk(){
   finally{lock.current=false}
  }
  function audit(){
-  const rows=[["Key","Current status","Task or finding","Journal candidates","Action","Timestamp UTC","By","Evidence","Invoice","Customer","Signed points","Verified date"]];
+  const rows=[["Key","Current status","Task or finding","Journal candidates","Action","Timestamp UTC","By","Evidence","Invoice","Customer","Signed points","Verified date","Batch","Actor ID","Impact","Current check"]];
   for(const i of [...all,...(data.archive||[])]){
    const events=i.events.length?i.events:[{}];
-   for(const e of events)rows.push([i.key||i._id,i.key?status(i):"Archived • source changed",e.source||i.label||i.detail,i.journals,e.at?(e.done?"Confirmed":"Reopened"):"",e.at,e.name,e.note,e.invoice,e.customer,e.points,e.activityDate]);
+   for(const e of events)rows.push([i.key||i._id,i.key?status(i):"Archived • source changed",e.source||i.label||i.detail,i.journals,e.at?(e.done?"Confirmed":"Reopened"):"",e.at,e.name,e.note,e.invoice,e.customer,e.points,e.activityDate,e.batchId,e.actor,e.impact&&JSON.stringify(e.impact),i.assessment]);
   }
   download(rows,"EKOS-"+(historical?"2026-review":year+"-routine"));
  }
@@ -65,6 +120,7 @@ function Desk(){
  {historical&&<p>{approved.length} approved reconstructions · {approved.reduce((n,i)=>n-i.points,0).toLocaleString()} points redeemed · {data.archive.length} archived reviews</p>}
  <div><button type="button" style={control} onClick={audit}>Export all and audit trail</button>
  {historical&&<button type="button" disabled={!approved.length} style={control} onClick={()=>download([["Date","Invoice","Customer","Signed points","Evidence","Approved by"],...approved.map(i=>{const e=i.events.at(-1);return [e.activityDate,i.id,i.customer,i.points,e.note,e.name]})],"EKOS-2026-approved-reconstructions")}>Export approved reconstructions</button>}</div>
+ {historical&&<Batch key={version} items={all} today={today} load={load} busy={B}/>}
  <select aria-label="Status" style={control} value={filter} onChange={e=>{F(e.target.value);P(0)}}>{["Active","All","Complete",...(historical?["Review","Changed"]:["Overdue","Due","Upcoming"])].map(x=><option key={x} value={x}>{preview&&x==="Active"?"Preview":x}</option>)}</select>
  <select aria-label="Category" style={control} value={group} onChange={e=>{G(e.target.value);P(0)}}>{["All",...new Set(all.map(i=>i.kind||i.freq))].map(x=><option key={x}>{x}</option>)}</select>
  <input style={control} placeholder="Search date, ID or task" value={search} onChange={e=>{S(e.target.value);P(0)}}/>
@@ -72,7 +128,7 @@ function Desk(){
  <tbody>{list.slice(pageIndex*12,pageIndex*12+12).map(i=><tr key={i.key}>
  <td style={{padding:9,maxWidth:215,overflowWrap:"anywhere"}}><strong>{i.freq||i.kind}</strong><br/>{i.date||i.id}</td>
  <td style={{whiteSpace:"normal",padding:8,overflowWrap:"anywhere",maxWidth:440}}>{i.detail||i.label} {i.path&&<a href={i.path} target="_blank" rel="noreferrer">Open module</a>}
- {i.journals&&<div>Check {i.journals}</div>}{!!i.events.length&&<details><summary>History ({i.events.length})</summary>{i.events.map((e,j)=><p key={j}>{e.at} · {e.name} · {e.done?"Confirmed":"Reopened"} · {e.note}</p>)}</details>}</td>
+ {i.assessment&&<div>{i.assessment}</div>}{i.journals&&<div>Check {i.journals}</div>}{!!i.events.length&&<details><summary>History ({i.events.length})</summary>{i.events.map((e,j)=><p key={j}>{e.at} · {e.name} · {e.done?"Confirmed":"Reopened"} · {e.note} {e.batchId}</p>)}</details>}</td>
  <td style={{color:i.done?"#00634d":"#904100"}}>{status(i)}</td>
  <td><button type="button" style={control} disabled={!historical&&i.available>today} onClick={()=>save(i)}>{i.done?"Reopen":i.eligible?"Preview & approve":historical?"Record review":"Complete"}</button></td></tr>)}</tbody></table></div>
  <button type="button" style={control} disabled={!pageIndex} onClick={()=>P(pageIndex-1)}>Previous</button> {list.length?pageIndex*12+1:0}–{Math.min(list.length,pageIndex*12+12)} of {list.length} <button type="button" style={control} disabled={(pageIndex+1)*12>=list.length} onClick={()=>P(pageIndex+1)}>Next</button>
