@@ -136,6 +136,7 @@ function Payroll() {
   const [payroll, setPayroll] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [accounts, setAccounts] = useState([]);
+  const [cashRefresh,refreshCash]=useState(0);
   const [form, setForm] = useState(EMPTY_FORM);
   const [attendance, setAttendance] = useState(EMPTY_ATTENDANCE);
   const [attendanceLoading, setAttendanceLoading] = useState(false);
@@ -298,6 +299,9 @@ const [ytdLoading, setYtdLoading] = useState(false);
         if (!active) return;
         if (form.bonusLines.length && JSON.stringify(res.data?.data?.bonusLines) !== JSON.stringify(form.bonusLines.map(x=>({category:x.category,amount:Number(x.amount),reason:x.reason.trim()})))) throw new Error("Bonus preview unavailable. Check the backend version.");
         if (!res.data?.data?.scheduledPayDate) throw new Error("No scheduled payment date returned.");
+        const paid=res.data.data.cashRecorded;
+        if(paid && (paid.account!==form.paidFromAccountNumber || Math.round(paid.amount*100)!==Math.round(res.data.data.netPay*100)))
+          throw new Error("Cash already given on "+paid.day+" · "+formatCurrency(paid.amount)+". Select the original account and match final take-home before saving.");
         setVerifiedForm(form);
         setPreview(res.data?.data || emptyPreview);
       } catch (previewError) {
@@ -850,6 +854,7 @@ const exportPayrollRegisterCsv = () => {
       setError("");
 
                   const payload = {
+        cashRevision:preview.cashRecorded?.revision,
         employeeId: form.employeeId,
         employeeName: form.employeeName,
         role: form.role,
@@ -927,7 +932,7 @@ const exportPayrollRegisterCsv = () => {
         `${item.employeeName}?\n\n` +
                 `Gross Pay: ${formatCurrency(item.grossPay)}\n` +
         `Final Net Pay: ${formatCurrency(item.netPay)}\n` +
-        `Scheduled Payment Date: ${formatDate(
+        `Payroll date: ${formatDate(
           item.payDate
         )}\n\n` +
         `Approval will not withdraw money yet.`
@@ -1091,9 +1096,10 @@ const exportPayrollRegisterCsv = () => {
 
   const payPayrollRecord = async (item) => {
     const confirmed = window.confirm(
+      item.cashRevision ? "Record the existing payment for "+item.employeeName+" on "+formatDate(item.payDate)+" · "+formatCurrency(item.netPay)+"? This reduces the EKOS balance once. Do not hand over any more money." :
       `PAY AND POST ${item.payrollNumber}?\n\n` +
                 `Employee: ${item.employeeName}\n` +
-        `Scheduled Payment Date: ${formatDate(
+        `Payroll date: ${formatDate(
           item.payDate
         )}\n` +
         `Bank/Cash Payment: ${formatCurrency(item.netPay)}\n` +
@@ -1116,9 +1122,10 @@ const exportPayrollRegisterCsv = () => {
       const res = await api.post(
         `/api/payroll/${encodeURIComponent(
           item.payrollNumber
-        )}/pay`
+        )}/pay`, {cashRevision:item.cashRevision}
       );
 
+      refreshCash(x=>x+1);
       alert(
         `${res.data?.message || "Payroll paid."}\n\n` +
           `Journal: ${
@@ -1421,6 +1428,7 @@ const exportPayrollRegisterCsv = () => {
       </div>
 
       <section style={cardStyle}>
+        {user?.role==="Admin" && <CashRegister key={cashRefresh} employees={employees} accounts={accounts} onChange={()=>setForm(f=>({...f}))}/>}
         <h2 style={sectionTitleStyle}>Add Payroll Record</h2>
 
                         <div style={noticeStyle}>
@@ -1821,6 +1829,7 @@ const exportPayrollRegisterCsv = () => {
           </div>
         ) : (
           <>
+            {preview.cashRecorded && <p style={noticeStyle}>Already handed over on {preview.cashRecorded.day} · {formatCurrency(preview.cashRecorded.amount)}. Post once after approval. No cash is due.</p>}
             {preview.bonusTotal > 0 && <Metric label="Bonuses included in gross pay" value={formatCurrency(preview.bonusTotal)}/>}
                         <Metric
                 label="Statutory Treatment"
@@ -2479,7 +2488,7 @@ const exportPayrollRegisterCsv = () => {
                       <td style={cellStyle}>{item.role}</td>
                       <td style={cellStyle}>{item.payPeriod}</td>
                       <td style={cellStyle}>
-                        {formatDate(item.payDate) || "-"}
+                        {formatDate(item.payDate) || "-"}{item.cashRevision && <strong style={{display:"block"}}>Cash already given</strong>}
                       </td>
                       <td style={cellStyle}>
                         {formatCurrency(item.grossPay)}
@@ -2691,7 +2700,7 @@ const exportPayrollRegisterCsv = () => {
                                     : isScheduledPayDateAvailable(
                                         item.payDate
                                       )
-                                    ? "Pay & Post"
+                                    ? (item.cashRevision?"Post existing cash":"Pay & Post")
                                     : `Scheduled ${formatDate(
                                         item.payDate
                                       )}`}
@@ -4206,3 +4215,40 @@ const closeStyle = {
 };
 
 export default Payroll;
+function CashRegister({employees,accounts,onChange}) {
+  const blank={employeeId:"",period:"",day:"",amount:"",account:"",evidence:""};
+  const [entry,setEntry]=useState(blank), [rows,setRows]=useState([]), [busy,setBusy]=useState(false), [msg,setMsg]=useState("");
+  const edit=(name)=>({value:entry[name]||"",onChange:e=>setEntry({...entry,[name]:e.target.value}),style:inputStyle});
+  const load=async()=>{try{const r=await api.get("/api/payroll/cash-register");setRows(r.data.data)}catch{setMsg("Unable to load unposted cash. Check the backend deployment.")}};
+  useEffect(()=>{load()},[]);
+  const save=async()=>{
+    const person=employees.find(x=>x.employeeId===entry.employeeId),ac=accounts.find(x=>x.accountNumber===entry.account);
+    if(!person||!ac||!entry.day||!entry.period||!entry.amount||!entry.evidence.trim())return setMsg("Complete all payment details.");
+    const correction=entry.revision?window.prompt("Explain this correction. The previous entry stays in the history."):"";
+    if(entry.revision&&!correction)return;
+    if(!window.confirm([person.fullName,entry.period,entry.day,ac.accountName,formatCurrency(entry.amount),"Confirm this was already handed over and has no other ledger entry. This records evidence only."].join("\n")))return;
+    setBusy(true);
+    try{const r=await api.post("/api/payroll/cash-register",{...entry,correction,confirmed:true});
+      setEntry(blank);setMsg(r.data.message);onChange();await load();
+    }catch(e){setMsg(e.response?.data?.message||"Check the register before retrying.")}finally{setBusy(false)}
+  };
+  return <section style={cardStyle}>
+    <h2 style={sectionTitleStyle}>Cash paid before payroll review</h2>
+    <p>For one full JMD cash payment per employee and pay month, including fixed stipends. Keep signed evidence. These amounts are still in the EKOS cash balance until payroll posts.</p>
+    <details><summary style={{cursor:"pointer"}}>Record or correct cash already given</summary>
+    <div style={formGridStyle}>
+      <Field label="Employee"><select {...edit("employeeId")} disabled={!!entry.revision}><option value="">Select employee</option>{employees.filter(x=>x.employmentStatus==="Active"&&x.payrollEnabled!==false).map(x=><option key={x.employeeId} value={x.employeeId}>{x.fullName}</option>)}</select></Field>
+      <Field label="Pay month"><input type="month" {...edit("period")} disabled={!!entry.revision}/></Field>
+      <Field label="Actual cash date"><input type="date" max={getJamaicaToday()} {...edit("day")}/></Field>
+      <Field label="Full cash paid (JMD)"><input type="number" min="0.01" step="0.01" {...edit("amount")}/></Field>
+      <Field label="Cash account"><select {...edit("account")}><option value="">Select cash account</option>{accounts.filter(x=>x.status==="Active"&&x.accountType==="Cash"&&x.currency==="JMD").map(x=><option key={x.accountNumber} value={x.accountNumber}>{x.accountName}</option>)}</select></Field>
+      <Field label="Purpose and evidence reference"><input maxLength={250} {...edit("evidence")}/></Field>
+    </div>
+    <button type="button" disabled={busy} style={primaryButtonStyle} onClick={save}>{entry.revision?"Save correction":"Record cash only"}</button>{" "}
+    <button type="button" onClick={()=>setEntry(blank)}>Clear</button></details>
+    <p role="status">{msg}</p>
+    <button type="button" onClick={load}>Refresh unposted cash</button>
+    {rows.map(x=><p key={x.revision}><strong>{x.employeeName} · {x.period}</strong> · {x.day} · {x.accountName} · {formatCurrency(x.amount)} · {x.evidence} <button type="button" onClick={e=>{e.currentTarget.closest("section").querySelector("details").open=true; setEntry(x)}}>Correct</button></p>)}
+    {!!rows.length&&<strong>Awaiting posting · {formatCurrency(rows.reduce((a,x)=>a+x.amount,0))}</strong>}
+  </section>
+}

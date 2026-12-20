@@ -17,6 +17,38 @@ import ExpenseCategoryManager from "../components/finance/ExpenseCategoryManager
 import FinancialPositionReviewPanel from "../components/finance/FinancialPositionReviewPanel";
 import FinancialAdjustmentWorkflow from "../components/finance/FinancialAdjustmentWorkflow";
 
+async function expenseVoucher(expense) {
+  if(!expense.expenseNumber || !(Number(expense.amount)>0)) return alert("Check the expense reference and amount.");
+  const doc=new jsPDF();
+  const field=(text,y,size=11)=>{doc.setFontSize(size);doc.text(String(text),18,y,{maxWidth:172});};
+  try {
+    const logo=new Image();logo.src="/ek-logo.png";await logo.decode();
+    const ratio=logo.naturalWidth/logo.naturalHeight;
+    const w=Math.min(65,34*ratio);doc.addImage(logo,"PNG",18,5,w,w/ratio);
+  }catch{field("Eltham Konnect",24,18)}
+  doc.setTextColor(14,59,133);
+  field("Internal petty cash voucher",51,19);
+  field("PCV-"+expense.expenseNumber,61);
+  doc.setDrawColor(246,137,33);doc.line(18,66,192,66);
+  doc.setTextColor(28,44,64);
+  field("Expense date   "+String(expense.date||"").slice(0,10),78);
+  field("Payment account   "+String(expense.paidFromAccountName||"Verify account").slice(0,60),89);
+  field("Expense category   "+String(expense.category||"").slice(0,60),101);
+  field("Amount   "+Number(expense.amount).toFixed(2)+"   "+(expense.currency||"Currency __________"),115,14);
+  field("Business purpose",128);
+  const note=doc.splitTextToSize(String(expense.description||"").replace(/\s+/g," "),170);
+  doc.setFontSize(11);doc.text(note.slice(0,5),18,137);
+  if(note.length>5)field("See the full description in EKOS.",166);
+  field("Recipient   __________________________________________________",179);
+  field("Receipt attached or reason unavailable   _____________________________",193);
+  field("___________________________________________________________",205);
+  field("Recipient signature   _______________________   Date   ______________",220);
+  field("Approved by   ____________________________   Date   ______________",235);
+  field("Printed   "+new Intl.DateTimeFormat("en-GB",{timeZone:"America/Jamaica"}).format(new Date()),253);
+  field("Internal evidence only. Verify this was paid from petty cash. Keep the signed copy with the original EKOS expense. Reprinting does not record another payment.",264,10);
+  doc.save("PCV-"+String(expense.expenseNumber).replace(/[^a-z0-9_-]/gi,"-")+".pdf");
+}
+
 function Finance() {
   const [activeTab, setActiveTab] = useState("dashboard");
   const [invoices, setInvoices] = useState([]);
@@ -2369,6 +2401,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                         <td>{expense.paidFromAccountName || ""}</td>
                         <td>{statusBadge(expense.status)}</td>
                         <td>
+                          <button type="button" onClick={()=>expenseVoucher(expense)}>Petty cash voucher PDF</button>{" "}
                           {expense.receiptUrl ? (
   expense.receiptFileExists ? (
     <a
