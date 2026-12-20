@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext";
 
 
 const EMPTY_FORM = {
+  bonusLines: [],
   employeeId: "",
   employeeName: "",
   role: "",
@@ -226,7 +227,16 @@ const [ytdLoading, setYtdLoading] = useState(false);
     total: 0,
   });
 
+  const [previewIssue,setPreviewIssue] = useState("");
+  const [verifiedForm,setVerifiedForm] = useState(null);
+  const editBonuses = bonusLines => setForm(old => ({...old,bonusLines}));
+  const bonusCategories = ["Christmas", "Performance", "Attendance", "Punctuality", "Customer service", "Productivity", "Sales target", "Team achievement", "Long service", "Other"];
       useEffect(() => {
+    let active = true;
+    setVerifiedForm(null);
+    setPreviewIssue("");
+    setPreview(emptyPreview);
+    setPreviewLoading(false);
     const grossPay = Number(form.grossPay || 0);
 
     if (
@@ -248,6 +258,7 @@ const [ytdLoading, setYtdLoading] = useState(false);
           {
             employeeId: form.employeeId,
             grossPay,
+            bonusLines: form.bonusLines,
             pensionEmployee: Number(
               form.pensionEmployee || 0
             ),
@@ -284,8 +295,14 @@ const [ytdLoading, setYtdLoading] = useState(false);
           }
         );
 
+        if (!active) return;
+        if (form.bonusLines.length && JSON.stringify(res.data?.data?.bonusLines) !== JSON.stringify(form.bonusLines.map(x=>({category:x.category,amount:Number(x.amount),reason:x.reason.trim()})))) throw new Error("Bonus preview unavailable. Check the backend version.");
+        if (!res.data?.data?.scheduledPayDate) throw new Error("No scheduled payment date returned.");
+        setVerifiedForm(form);
         setPreview(res.data?.data || emptyPreview);
       } catch (previewError) {
+        if (!active) return;
+        setPreviewIssue(previewError?.response?.data?.message || previewError.message);
         console.error(
           "Could not calculate Payroll preview:",
           previewError
@@ -296,12 +313,13 @@ const [ytdLoading, setYtdLoading] = useState(false);
             "Could not calculate Payroll preview."
         );
       } finally {
-        setPreviewLoading(false);
+        if(active) setPreviewLoading(false);
       }
     }, 350);
 
-    return () => clearTimeout(timer);
+    return () => { active=false; clearTimeout(timer); };
   }, [
+    form,
     form.employeeId,
     form.grossPay,
     form.pensionEmployee,
@@ -798,6 +816,7 @@ const exportPayrollRegisterCsv = () => {
         employeeId: value,
         employeeName: employee?.fullName || "",
         role: employee?.jobTitle || "",
+        bonusLines: [], targetNetPay: "",
         grossPay: employee?.payRate || "",
       }));
       return;
@@ -805,11 +824,13 @@ const exportPayrollRegisterCsv = () => {
 
     setForm((previous) => ({
       ...previous,
+      ...(name==="payPeriod" ? {bonusLines:[],targetNetPay:""} : {}),
       [name]: type === "checkbox" ? checked : value,
     }));
   };
 
   const savePayroll = async () => {
+    if (form !== verifiedForm || previewLoading) return;
     if (
       !form.employeeId ||
       !form.employeeName ||
@@ -835,6 +856,7 @@ const exportPayrollRegisterCsv = () => {
         payPeriod: form.payPeriod,
         payFrequency: "Monthly",
         grossPay: Number(form.grossPay || 0),
+        bonusLines: form.bonusLines,
         compensationType:
           form.compensationType,
         statutoryTreatment:
@@ -1200,7 +1222,7 @@ const exportPayrollRegisterCsv = () => {
       autoTable(doc, {
         startY: doc.lastAutoTable.finalY + 8,
         head: [["Earnings", "Amount"]],
-        body: [["Gross Pay", formatCurrency(item.grossPay)]],
+        body: [...(item.bonusLines || []).map(x=>[x.category+" bonus",formatCurrency(x.amount)]),["Gross Pay (includes bonuses)", formatCurrency(item.grossPay)]],
         headStyles: { fillColor: [11, 61, 145] },
       });
 
@@ -1684,6 +1706,22 @@ const exportPayrollRegisterCsv = () => {
           </Field>
 
         </div>
+        <section style={{padding:14,background:"#f2f7ff",marginBottom:16}}>
+          <strong>Bonuses for this pay period</strong>
+          <p>Enter gross JMD amounts. Include bonuses in the requested take-home total for assisted pay. Changing employee or period clears bonus entries.</p>
+          {form.bonusLines.map((line,i)=>{
+            const update = patch => editBonuses(form.bonusLines.map((x,j)=>i===j?{...x,...patch}:x));
+            return <div key={i} style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:8}}>
+              <select aria-label="Bonus category" value={line.category} onChange={e=>update({category:e.target.value})}>
+                {bonusCategories.map(c=><option key={c} disabled={form.bonusLines.some((x,j)=>j!==i&&x.category===c)}>{c}</option>)}
+              </select>
+              <input aria-label="Gross bonus JMD" type="number" min="0.01" step="0.01" placeholder="Gross JMD" value={line.amount} onChange={e=>update({amount:e.target.value})}/>
+              <input aria-label="Bonus reason" style={{flex:1,minWidth:180}} maxLength={180} placeholder="Reason or evidence reference" value={line.reason} onChange={e=>update({reason:e.target.value})}/>
+              <button type="button" onClick={()=>editBonuses(form.bonusLines.filter((_,j)=>i!==j))}>Remove</button>
+            </div>;
+          })}
+          <button type="button" style={primaryButtonStyle} disabled={form.bonusLines.length>=bonusCategories.length} onClick={()=>editBonuses([...form.bonusLines,{category:bonusCategories.find(c=>!form.bonusLines.some(x=>x.category===c)),amount:"",reason:""}])}>+ Add bonus</button>
+        </section>
 
         <h3 style={{ color: ROYAL_BLUE, marginBottom: "10px" }}>
           Attendance Summary for Pay Period
@@ -1777,12 +1815,13 @@ const exportPayrollRegisterCsv = () => {
           Payroll Preview
         </h3>
 
-        {previewLoading ? (
+        {previewIssue ? <p role="alert">{previewIssue}</p> : previewLoading || verifiedForm!==form ? (
           <div style={noticeStyle}>
-            Calculating Payroll and employee advances…
+            {previewLoading ? "Calculating payroll…" : "Select employee, period and base pay to preview."}
           </div>
         ) : (
           <>
+            {preview.bonusTotal > 0 && <Metric label="Bonuses included in gross pay" value={formatCurrency(preview.bonusTotal)}/>}
                         <Metric
                 label="Statutory Treatment"
                 value={
@@ -1922,12 +1961,12 @@ const exportPayrollRegisterCsv = () => {
         <button
           type="button"
           onClick={savePayroll}
-                    disabled={saving || previewLoading}
+                    disabled={saving || previewLoading || verifiedForm!==form}
           style={{
             ...primaryButtonStyle,
-                        opacity: saving || previewLoading ? 0.65 : 1,
+                        opacity: saving || previewLoading || verifiedForm!==form ? 0.65 : 1,
             cursor:
-              saving || previewLoading ? "not-allowed" : "pointer",
+              saving || previewLoading || verifiedForm!==form ? "not-allowed" : "pointer",
           }}
         >
           {saving ? "Saving Payroll…" : "Save Payroll Record"}
@@ -2444,6 +2483,7 @@ const exportPayrollRegisterCsv = () => {
                       </td>
                       <td style={cellStyle}>
                         {formatCurrency(item.grossPay)}
+                        {(item.bonusLines||[]).map(x=><small key={x.category} style={{display:"block"}}>{x.category} bonus included · {formatCurrency(x.amount)}</small>)}
                       </td>
                       <td style={cellStyle}>{formatCurrency(item.nisEmployee)}</td>
                       <td style={cellStyle}>{formatCurrency(item.nhtEmployee)}</td>
