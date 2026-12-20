@@ -1,0 +1,82 @@
+import {useState,useEffect,useRef} from "react";
+import {useAuth} from "../context/AuthContext";
+import api from "../api";
+const url="/api/pos/accounting-routine";
+const cell=v=>{const s=String(v??"");return typeof v==="number"?s:'"'+(/^[\s]*[=+@-]/.test(s)?"'":"")+s.replaceAll('"','""')+'"'};
+function download(rows,file){
+ const csv=rows.map(r=>r.map(cell).join(",")).join("\r\n");
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));a.download=file+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+const control={padding:9,border:"1px solid #a4b6ca",borderRadius:7,background:"#fff",color:"#133759",margin:3,maxWidth:"100%"};
+const primary={...control,color:"white",background:"#0c4687"};
+function Desk(){
+ const start=Math.max(2027,Number(new Date(Date.now()-18000000).toISOString().slice(0,4)));
+ const [year,Y]=useState(start),[mode,M]=useState("routine"),[data,D]=useState(null),[open,O]=useState(false),[error,E]=useState(""),[busy,B]=useState(false);
+ const [filter,F]=useState("Active"),[group,G]=useState("All"),[search,S]=useState(""),[page,P]=useState(0);
+ const lock=useRef(false),seq=useRef(0),historical=mode==="history";
+ async function load(){
+  const id=++seq.current;B(true);E("");
+  try{const r=await api.get(url,{params:{year,mode}});if(!Array.isArray(r.data?.items))throw Error();if(id===seq.current)D(r.data)}
+  catch(e){if(id===seq.current){D(null);E(e.response?.data?.message||"Could not load Finance review. Check backend deployment and refresh.")}}
+  finally{if(id===seq.current)B(false)}
+ }
+ useEffect(()=>{D(null);F("Active");G("All");S("");P(0);load();return()=>{seq.current++}},[mode,year]);
+ const all=data?.items||[],today=data?.today||"",preview=!historical&&today<year+"-01-01";
+ const status=i=>i.stale?"Changed":i.done?"Complete":historical?"Review":i.available>today?"Upcoming":i.date<today?"Overdue":"Due";
+ const active=all.filter(i=>!i.done&&(historical||i.available<=today));
+ const list=all.filter(i=>(filter==="All"||(filter==="Active"?(preview||active.includes(i)):status(i)===filter))&&(group==="All"||(i.freq||i.kind)===group)&&[i.id,i.label,i.date,i.customer,i.detail,i.journals,i.events.at(-1)?.note].join(" ").toLowerCase().includes(search.toLowerCase()));
+ const pageIndex=Math.min(page,Math.max(0,Math.ceil(list.length/12)-1));
+ const approved=all.filter(i=>i.done&&i.eligible&&i.events.at(-1)?.points<0);
+ async function save(i){
+  if(lock.current)return;
+  const action=i.done?"Reopen":i.eligible?"Approve reconstructed redemption":historical?"Record review":"Mark complete";
+  const note=window.prompt(action+"\n"+(i.detail||i.label)+"\nEnter supporting document references, amount where relevant, or reason for reopening.");
+  if(note==null)return;
+  if(note.trim().length<5)return E("Provide at least five characters of evidence or a reason.");
+  let activityDate="";
+  if(i.eligible&&!i.done){activityDate=window.prompt("Verified redemption date (YYYY-MM-DD). Invoice dated "+i.invoiceDate+". Leave unsaved if unknown.");if(!activityDate)return}
+  if(!window.confirm(action+" • "+(i.id||i.date)+"\n"+note+"\nThis saves review evidence only. No funds, customer balances or journal entries change."))return;
+  lock.current=true;B(true);E("");
+  try{await api.post(url,{year,key:i.key,revision:i.revision,signature:i.signature,done:!i.done,note,activityDate});await load()}
+  catch(e){E(e.response?.data?.message||"Save unconfirmed. Refresh before retrying.");B(false)}
+  finally{lock.current=false}
+ }
+ function audit(){
+  const rows=[["Key","Current status","Task or finding","Journal candidates","Action","Timestamp UTC","By","Evidence","Invoice","Customer","Signed points","Verified date"]];
+  for(const i of [...all,...(data.archive||[])]){
+   const events=i.events.length?i.events:[{}];
+   for(const e of events)rows.push([i.key||i._id,i.key?status(i):"Archived • source changed",e.source||i.label||i.detail,i.journals,e.at?(e.done?"Confirmed":"Reopened"):"",e.at,e.name,e.note,e.invoice,e.customer,e.points,e.activityDate]);
+  }
+  download(rows,"EKOS-"+(historical?"2026-review":year+"-routine"));
+ }
+ return <section style={{marginBottom:18,padding:16,color:"#143452",background:"white",border:"1px solid #cbdae8",borderRadius:12}}>
+ <button type="button" style={primary} onClick={()=>O(!open)} aria-expanded={open}>{open?"Hide":"Open"} accounting routine & historical review</button>
+ {data&&<strong> {historical?"2026 review":year+" routine"} · {preview?"Starts 1 January "+year:active.length+" open"} </strong>}
+ {error&&<p role="alert" style={{color:"#982b21"}}>{error}</p>}
+ {open&&<><fieldset disabled={busy} style={{border:0,padding:0,minWidth:0}}>
+ <button type="button" style={historical?control:primary} onClick={()=>M("routine")}>Accounting routine</button>
+ <button type="button" style={historical?primary:control} onClick={()=>M("history")}>2026 historical review</button>
+ {!historical&&<select aria-label="Calendar year" style={control} value={year} onChange={e=>Y(Number(e.target.value))}>{Array.from({length:Math.min(2099,start+1)-2026},(_,n)=><option key={n}>{2027+n}</option>)}</select>}
+ <button type="button" style={control} onClick={load}>Refresh</button>
+ {data&&<>
+ <p>{historical?"2026 invoice checks and current customer balance differences across all entities. Journal candidates require verification. Approvals create a separate reconstruction schedule. The original Points History remains unchanged.":"Jamaica time · Sundays and year-end for weekly checks. Monthly reviews start on the last day. Quarterly reviews start on 1 March, June, September and December. February 1 is an internal preparation target. Verify TAJ deadlines separately."}</p>
+ <p>{historical?"Only approve with supporting evidence. Reopen to withdraw approval.":"Use the linked module to perform the task, then record evidence here. No automatic payments, filings, reserve transfers or period closures."}</p>
+ <strong>{all.filter(i=>i.done).length} of {all.length} complete · {today}</strong>
+ {historical&&<p>{approved.length} approved reconstructions · {approved.reduce((n,i)=>n-i.points,0).toLocaleString()} points redeemed · {data.archive.length} archived reviews</p>}
+ <div><button type="button" style={control} onClick={audit}>Export all and audit trail</button>
+ {historical&&<button type="button" disabled={!approved.length} style={control} onClick={()=>download([["Date","Invoice","Customer","Signed points","Evidence","Approved by"],...approved.map(i=>{const e=i.events.at(-1);return [e.activityDate,i.id,i.customer,i.points,e.note,e.name]})],"EKOS-2026-approved-reconstructions")}>Export approved reconstructions</button>}</div>
+ <select aria-label="Status" style={control} value={filter} onChange={e=>{F(e.target.value);P(0)}}>{["Active","All","Complete",...(historical?["Review","Changed"]:["Overdue","Due","Upcoming"])].map(x=><option key={x} value={x}>{preview&&x==="Active"?"Preview":x}</option>)}</select>
+ <select aria-label="Category" style={control} value={group} onChange={e=>{G(e.target.value);P(0)}}>{["All",...new Set(all.map(i=>i.kind||i.freq))].map(x=><option key={x}>{x}</option>)}</select>
+ <input style={control} placeholder="Search date, ID or task" value={search} onChange={e=>{S(e.target.value);P(0)}}/>
+ <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:660,textAlign:"left"}}><thead><tr>{[historical?"Reference":"Target",historical?"Evidence to review":"Task","Status","Action"].map(x=><th key={x}>{x}</th>)}</tr></thead>
+ <tbody>{list.slice(pageIndex*12,pageIndex*12+12).map(i=><tr key={i.key}>
+ <td style={{padding:9,maxWidth:215,overflowWrap:"anywhere"}}><strong>{i.freq||i.kind}</strong><br/>{i.date||i.id}</td>
+ <td style={{whiteSpace:"normal",padding:8,overflowWrap:"anywhere",maxWidth:440}}>{i.detail||i.label} {i.path&&<a href={i.path} target="_blank" rel="noreferrer">Open module</a>}
+ {i.journals&&<div>Check {i.journals}</div>}{!!i.events.length&&<details><summary>History ({i.events.length})</summary>{i.events.map((e,j)=><p key={j}>{e.at} · {e.name} · {e.done?"Confirmed":"Reopened"} · {e.note}</p>)}</details>}</td>
+ <td style={{color:i.done?"#00634d":"#904100"}}>{status(i)}</td>
+ <td><button type="button" style={control} disabled={!historical&&i.available>today} onClick={()=>save(i)}>{i.done?"Reopen":i.eligible?"Preview & approve":historical?"Record review":"Complete"}</button></td></tr>)}</tbody></table></div>
+ <button type="button" style={control} disabled={!pageIndex} onClick={()=>P(pageIndex-1)}>Previous</button> {list.length?pageIndex*12+1:0}–{Math.min(list.length,pageIndex*12+12)} of {list.length} <button type="button" style={control} disabled={(pageIndex+1)*12>=list.length} onClick={()=>P(pageIndex+1)}>Next</button>
+ </>}</fieldset>{busy&&<p>Loading…</p>}</>}
+ </section>
+}
+export default function AccountingRoutine(){const {user}=useAuth();return user?.role==="Admin"?<Desk/>:null}

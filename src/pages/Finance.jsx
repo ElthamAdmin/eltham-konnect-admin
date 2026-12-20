@@ -1,3 +1,4 @@
+import AccountingRoutine from "./AccountingRoutine";
 import { useAuth } from "../context/AuthContext";
 import {
   useEffect,
@@ -2030,6 +2031,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 <p style={{ margin: "6px 0 0 0", color: MUTED }}>
           Manage revenue, expenses, reports, accounts, and transactions.
         </p>
+        <AccountingRoutine />
       </div>
 
       <div
