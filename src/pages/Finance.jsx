@@ -2753,7 +2753,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 {formatCurrency(totalAvailableCredit)}
               </div>
               <div style={{ color: "#334155", fontWeight: "bold" }}>
-                Available Credit
+                Available Credit (EKOS estimate)
               </div>
             </div>
           </div>
@@ -2790,6 +2790,11 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                     </div>
 
                                         <div style={{ display: "grid", gap: "10px" }}>
+                      {bankingUser?.role === "Admin" && bankingUser.userId && account.currency === "JMD" && (
+                        <CardSnapshot key={bankingUser.userId + ":" + account.accountNumber}
+                          storageKey={"ekos.cardSnapshot.v1:" + bankingUser.userId + ":" + account.accountNumber} />
+                      )}
+                      <strong>EKOS register · Calculated figures</strong>
                       {utilizationBar(account.creditUtilization)}
 
                       <strong>
@@ -3337,3 +3342,62 @@ const totalAvailableCredit = creditCardAccounts.reduce(
 }
 
 export default Finance;
+function parseCardSnapshot(input) {
+  const fields = input.trim().split(/\s+/);
+  const [date, ...numbers] = fields;
+  if (numbers.length !== 4 || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date ||
+    numbers.some(n => !/^-?\d{1,10}(\.\d{1,2})?$/.test(n))) return null;
+  const [limit, balance, available, ledger] = numbers.map(n => Math.round(Number(n)*100));
+  if (limit <= 0) return null;
+  return { date, limit, balance, available, ledger, difference: balance-ledger,
+    gap: limit-balance-available, usage: (100*balance/limit).toFixed(2) };
+}
+
+function CardSnapshot({ storageKey }) {
+  const [saved, setSaved] = useState(() => {
+    try { return localStorage.getItem(storageKey) || ""; } catch { return ""; }
+  });
+  const [input, setInput] = useState(saved);
+  const [error, setError] = useState("");
+  const data = parseCardSnapshot(saved);
+  const money = cents => (cents/100).toLocaleString("en-JM", {minimumFractionDigits:2, maximumFractionDigits:2});
+  function save(value) {
+    if (value && !parseCardSnapshot(value)) {
+      setError("Check the date and four amounts. Use spaces between values and omit commas.");
+      return;
+    }
+    try {
+      if (value) localStorage.setItem(storageKey, value);
+      else localStorage.removeItem(storageKey);
+      setSaved(value);
+      setInput(value);
+      setError("");
+    } catch { setError("Could not save in this browser. Check site storage settings."); }
+  }
+  return <section style={{border:"1px solid #b6d4dc",background:"#f2faf9",color:"#163e48",borderRadius:10,padding:12,marginBottom:12}}>
+    <strong>Full card · Bank snapshot {data && " · " + data.date}</strong>
+    {data && <>
+      <div style={{fontSize:20,fontWeight:700,marginTop:8}}>JMD {money(data.balance)} outstanding</div>
+      <div>JMD {money(data.available)} available · {data.usage}% posted usage</div>
+      <dl style={{margin:"10px 0"}}>
+        {[["Credit limit",data.limit],["EKOS balance on that date",data.ledger],
+          ["Difference awaiting review",data.difference],["Credit gap (unverified)",data.gap]].map(([title,cents]) =>
+            <div key={title} style={{display:"flex",justifyContent:"space-between",gap:6,flexWrap:"wrap"}}>
+              <dt>{title}</dt><dd style={{margin:0,fontWeight:600}}>{money(cents)}</dd>
+            </div>)}
+      </dl>
+      <small>All amounts in JMD. The gap equals the limit less the posted balance and available credit.</small>
+    </>}
+    <details style={{marginTop:8}}>
+      <summary style={{cursor:"pointer",fontWeight:600}}>{data ? "Update or clear snapshot" : "Track a mixed-use card"}</summary>
+      <p style={{fontSize:13}}>Saved only in this browser profile. Saving replaces the previous snapshot. No ledger entry or change to business totals. Use a private device.</p>
+      <label style={{fontSize:13}}>Date (YYYY-MM-DD), limit, bank balance owed, available credit, EKOS balance. Separate with spaces.
+        <input style={{width:"100%",boxSizing:"border-box",padding:8,margin:"6px 0"}} value={input} onChange={e=>setInput(e.target.value)} autoComplete="off" />
+      </label>
+      <button type="button" disabled={!input.trim()} onClick={()=>save(input.trim())}>Save snapshot</button>
+      {data && <button type="button" onClick={()=>{if(window.confirm("Clear this local snapshot?")) save("");}}>Clear</button>}
+      {error && <div role="alert">{error}</div>}
+    </details>
+  </section>;
+}
