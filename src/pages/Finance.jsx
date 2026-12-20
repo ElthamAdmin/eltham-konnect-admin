@@ -1,3 +1,4 @@
+import { useAuth } from "../context/AuthContext";
 import {
   useEffect,
   useMemo,
@@ -635,7 +636,11 @@ doc.save(`payslip-${safeEmployeeName}-${safePayPeriod}.pdf`);
     notes: "",
   });
 
-    const [transferForm, setTransferForm] = useState({
+  const { user: bankingUser } = useAuth();
+  const bankLock = useRef(false);
+  const [busyBank, setBusyBank] = useState("");
+  const [transferForm, setTransferForm] = useState({
+    transactionDate: "",
     fromAccountNumber: "",
     toAccountNumber: "",
     amount: "",
@@ -1645,85 +1650,108 @@ if (!selectedCategory) {
     });
   };
 
-  const addTransaction = async () => {
+  const handleTransferChange = (e) => {
+    setTransferForm({ ...transferForm, [e.target.name]: e.target.value });
+  };
+
+  const accountLabel = a => [
+    a.accountNickname || a.accountName, a.branchName, a.accountNumber, a.currency
+  ].filter(Boolean).join(" · ");
+
+  const findBank = number => accounts.find(a => a.accountNumber === number);
+  const canReverse = t => {
+    const a = findBank(t.accountNumber);
+    return bankingUser?.role === "Admin" && a?.status === "Active" &&
+      ["Cash", "Bank"].includes(a.accountType) && a.currency === "JMD" &&
+      t.transactionCurrency === "JMD" && t.journalEntryNumber &&
+      t.linkedChartAccountCode && t.linkedChartAccountCode === a.linkedChartAccountCode &&
+      !["1000","1020"].includes(t.linkedChartAccountCode) &&
+      ["Deposit","Owner Deposit","Withdrawal","Owner Drawing"].includes(t.transactionType) &&
+      !t.isReversed && !t.isReversal && !t.reversalTransactionNumber &&
+      !t.cleared && !t.reconciled && !t.lockedByReconciliation && !t.reconciliationNumber;
+  };
+
+  const refreshBanking = async page => {
+    await Promise.allSettled([
+      fetchStaticFinanceData(), fetchTransactions(page, transactionPagination.limit),
+      fetchReports(reportQueryRef.current)
+    ]);
+  };
+
+  const saveBanking = async transfer => {
+    if (bankLock.current) return;
+    const form = transfer ? transferForm : transactionForm;
+    const source = findBank(transfer ? form.fromAccountNumber : form.accountNumber);
+    const dest = transfer && findBank(form.toAccountNumber);
+    if (!source || (transfer && (!dest || dest.accountNumber === source.accountNumber))) {
+      return alert("Choose valid accounts. A transfer needs two different accounts.");
+    }
+    if (transfer && source.currency !== dest.currency) return alert("Select accounts in the same currency.");
+    if (!/^\d+(\.\d{1,2})?$/.test(String(form.amount)) || !(Number(form.amount) > 0)) {
+      return alert("Enter a positive amount with up to two decimal places.");
+    }
+    bankLock.current = true;
+    setBusyBank(transfer ? "transfer" : "transaction");
+    let posted = false;
     try {
-      if (
-        !transactionForm.accountNumber ||
-        !transactionForm.transactionType ||
-        !transactionForm.amount
-      ) {
-        alert("Please complete account, transaction type, and amount.");
-        return;
+      const payload = { ...form, amount: Number(form.amount) };
+      const path = "/api/account-transactions" + (transfer ? "/transfer" : "");
+      // Keep only a fingerprint and request ID in the tab, never notes or account details.
+      const identity = bankingUser?.userId || bankingUser?._id || bankingUser?.email;
+      if (!identity || !window.crypto?.subtle || !window.crypto.randomUUID) {
+        return alert("Open Finance over HTTPS and sign in again before saving.");
       }
-
-      const payload = {
-        ...transactionForm,
-        amount: Number(transactionForm.amount || 0),
-      };
-
-      const res = await api.post("/api/account-transactions", payload);
-
+      const bytes = new TextEncoder().encode(JSON.stringify([identity, path, payload]));
+      const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+      const key = "ekos.bank." + Array.from(new Uint8Array(digest)).join(".");
+      const id = sessionStorage.getItem(key) || window.crypto.randomUUID();
+      sessionStorage.setItem(key, id);
+      const res = await api.post(path, { ...payload, paymentRequestId: id });
+      if (!res.data?.success) throw new Error("Unconfirmed posting");
+      posted = true;
+      if (transfer) setTransferForm({ fromAccountNumber: "", toAccountNumber: "",
+        transactionDate: "", amount: "", reference: "", notes: "" });
+      else setTransactionForm({ accountNumber: "", transactionType: "Deposit",
+        transactionDate: "", amount: "", reference: "", notes: "" });
+      sessionStorage.removeItem(key);
       alert(res.data.message);
-
-      setTransactionForm({
-        accountNumber: "",
-        transactionType: "Deposit",
-    transactionDate: "",
-        amount: "",
-        reference: "",
-        notes: "",
-      });
-
-      await fetchStaticFinanceData();
-      await fetchTransactions(1, transactionPagination.limit);
-      setTransactionPagination((prev) => ({ ...prev, page: 1 }));
+      await refreshBanking(1);
     } catch (error) {
-      console.error("Error creating account transaction:", error);
-      alert(error?.response?.data?.message || "Could not save transaction.");
+      alert(posted ? "Saved. Refresh Finance to check balances." :
+        error?.response?.data?.message || "Save unconfirmed. Check history first. Retry unchanged in this tab to reuse the request ID.");
+    } finally {
+      bankLock.current = false;
+      setBusyBank("");
     }
   };
 
-  const handleTransferChange = (e) => {
-    setTransferForm({
-      ...transferForm,
-      [e.target.name]: e.target.value,
-    });
-  };
-
-  const addTransfer = async () => {
+  const reverseBanking = async t => {
+    if (bankLock.current || !canReverse(t)) return;
+    const summary = [accountLabel(findBank(t.accountNumber)), t.transactionType + " " +
+      formatCurrency(t.amount), formatTransactionDate(t), t.transactionNumber,
+      t.journalEntryNumber, t.reference].filter(Boolean).join("\n");
+    const input = window.prompt(summary + "\n\nReason for reversal (10–1000 characters)");
+    if (input === null) return;
+    const reason = input.trim();
+    if (reason.length < 10 || reason.length > 1000) return alert("Enter 10–1000 characters.");
+    if (!window.confirm("Reverse this one entry on its original journal date?\n\n" +
+        summary + "\n\n" + reason)) return;
+    bankLock.current = true;
+    setBusyBank(t.transactionNumber);
     try {
-      if (
-        !transferForm.fromAccountNumber ||
-        !transferForm.toAccountNumber ||
-        !transferForm.amount
-      ) {
-        alert("Please complete source account, destination account, and amount.");
-        return;
-      }
-
-      const payload = {
-        ...transferForm,
-        amount: Number(transferForm.amount || 0),
-      };
-
-      const res = await api.post("/api/account-transactions/transfer", payload);
-
+      const res = await api.post("/api/account-transactions/" +
+        encodeURIComponent(t.transactionNumber) + "/reverse", { reason });
+      if (!res.data?.success) throw new Error("Unconfirmed reversal");
+      setTransactions(rows => rows.map(row => row.transactionNumber === t.transactionNumber ?
+        { ...row, isReversed: true, reversalReason: reason,
+          reversalTransactionNumber: res.data.data?.reversalTransactionNumber } : row));
       alert(res.data.message);
-
-      setTransferForm({
-        fromAccountNumber: "",
-        toAccountNumber: "",
-        amount: "",
-        reference: "",
-        notes: "",
-      });
-
-      await fetchStaticFinanceData();
-      await fetchTransactions(1, transactionPagination.limit);
-      setTransactionPagination((prev) => ({ ...prev, page: 1 }));
     } catch (error) {
-      console.error("Error creating transfer:", error);
-      alert(error?.response?.data?.message || "Could not complete transfer.");
+      alert(error?.response?.data?.message || "Reversal unconfirmed. Check transaction history before retrying.");
+    } finally {
+      await refreshBanking(transactionPagination.page);
+      bankLock.current = false;
+      setBusyBank("");
     }
   };
 
@@ -2996,7 +3024,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
 
       {activeTab === "transactions" && (
         <>
-          <div style={{ ...cardStyle, marginBottom: "24px" }}>
+          <fieldset disabled={!!busyBank} style={{ ...cardStyle, minWidth: 0, marginBottom: "24px" }}>
             <h2 style={{ marginTop: 0, color: ROYAL_BLUE }}>
               Record Account Transaction
             </h2>
@@ -3045,9 +3073,9 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 style={{ padding: "10px" }}
               >
                 <option value="">Select Account</option>
-                {accounts.map((account) => (
+                {accounts.filter(a => a.status === "Active").map((account) => (
                   <option key={account._id} value={account.accountNumber}>
-                    {account.accountName} ({account.accountType})
+                    {accountLabel(account)}
                   </option>
                 ))}
               </select>
@@ -3058,13 +3086,8 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 onChange={handleTransactionChange}
                 style={{ padding: "10px" }}
               >
-                <option value="Deposit">Deposit</option>
-                <option value="Withdrawal">Withdrawal</option>
-                <option value="Transfer In">Transfer In</option>
-                <option value="Transfer Out">Transfer Out</option>
-                <option value="Invoice Payment">Invoice Payment</option>
-                <option value="Expense Payment">Expense Payment</option>
-                <option value="Credit Card Payment">Credit Card Payment</option>
+                <option value="Deposit">Owner deposit</option>
+                <option value="Withdrawal">Owner drawing (withdrawal)</option>
               </select>
 
               <input
@@ -3099,7 +3122,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
             </div>
 
             <button
-              onClick={addTransaction}
+              disabled={!!busyBank} onClick={() => saveBanking(false)}
               style={{
                 marginBottom: "30px",
                 backgroundColor: ROYAL_BLUE,
@@ -3111,7 +3134,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 fontWeight: "bold",
               }}
             >
-              Save Transaction
+              {busyBank === "transaction" ? "Saving…" : "Save Transaction"}
             </button>
 
             <h2 style={{ color: ROYAL_BLUE }}>Transfer Between Accounts</h2>
@@ -3160,9 +3183,9 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 style={{ padding: "10px" }}
               >
                 <option value="">Select Source Account</option>
-                {accounts.map((account) => (
+                {accounts.filter(a => a.status === "Active").map((account) => (
                   <option key={account._id} value={account.accountNumber}>
-                    {account.accountName} ({account.accountType})
+                    {accountLabel(account)}
                   </option>
                 ))}
               </select>
@@ -3174,9 +3197,9 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 style={{ padding: "10px" }}
               >
                 <option value="">Select Destination Account</option>
-                {accounts.map((account) => (
+                {accounts.filter(a => a.status === "Active").map((account) => (
                   <option key={account._id} value={account.accountNumber}>
-                    {account.accountName} ({account.accountType})
+                    {accountLabel(account)}
                   </option>
                 ))}
               </select>
@@ -3213,7 +3236,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
             </div>
 
             <button
-              onClick={addTransfer}
+              disabled={!!busyBank} onClick={() => saveBanking(true)}
               style={{
                 marginTop: "20px",
                 backgroundColor: "#16a34a",
@@ -3225,9 +3248,9 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                 fontWeight: "bold",
               }}
             >
-              Save Transfer
+              {busyBank === "transfer" ? "Saving…" : "Save Transfer"}
             </button>
-          </div>
+          </fieldset>
 
           {renderPagination(
             transactionPagination,
@@ -3257,7 +3280,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
               >
                 <thead style={{ backgroundColor: "#eef4ff" }}>
                   <tr>
-                    <th>Transaction Number</th>
+                    <th>Status / Action</th><th>Transaction Number</th>
                     <th>Account Number</th>
                     <th>Account Name</th>
                     <th>Transaction Type</th>
@@ -3271,11 +3294,28 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                   {transactions.length > 0 ? (
                     transactions.map((transaction) => (
                       <tr key={transaction._id}>
+                        <td>
+                          {transaction.isReversed || transaction.isReversal || transaction.transactionType === "Banking Reversal" ? (
+                            <>
+                              <strong style={{display:"inline-block",background:"#fff1ce",color:"#754300",borderRadius:12,padding:"3px 9px"}}>
+                                {transaction.isReversed ? "Reversed" : "Reversal"}
+                              </strong>
+                              <div style={{overflowWrap:"anywhere"}}>{transaction.reversalTransactionNumber || transaction.reversalOfTransactionNumber}</div>
+                              <small>{transaction.reversalReason}</small>
+                            </>
+                          ) : canReverse(transaction) ? (
+                            <button type="button" disabled={!!busyBank}
+                              style={{color:"#922122",background:"white",border:"1px solid #bd5555",padding:"6px 10px",borderRadius:6}}
+                              onClick={() => reverseBanking(transaction)}>
+                              {busyBank === transaction.transactionNumber ? "Reversing…" : "Reverse"}
+                            </button>
+                          ) : "—"}
+                        </td>
                         <td>{transaction.transactionNumber}</td>
                         <td>{transaction.accountNumber}</td>
-                        <td>{transaction.accountName}</td>
+                        <td>{findBank(transaction.accountNumber)?.accountNickname || transaction.accountName}</td>
                         <td>{transaction.transactionType}</td>
-                        <td>{formatCurrency(transaction.amount)}</td>
+                        <td>{formatCurrency(transaction.amount, transaction.transactionCurrency || "JMD")}</td>
                         <td>{transaction.reference}</td>
                         <td>{transaction.notes}</td>
                         <td>{formatTransactionDate(transaction)}</td>
@@ -3283,7 +3323,7 @@ const totalAvailableCredit = creditCardAccounts.reduce(
                     ))
                   ) : (
                     <tr>
-                      <td colSpan="8">No account transactions found.</td>
+                      <td colSpan="9">No account transactions found.</td>
                     </tr>
                   )}
                 </tbody>
