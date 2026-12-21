@@ -1096,7 +1096,7 @@ const exportPayrollRegisterCsv = () => {
 
   const payPayrollRecord = async (item) => {
     const confirmed = window.confirm(
-      item.cashRevision ? "Record the existing payment for "+item.employeeName+" on "+formatDate(item.payDate)+" · "+formatCurrency(item.netPay)+"? This reduces the EKOS balance once. Do not hand over any more money." :
+      item.cashRevision ? "Record the existing payment for "+item.employeeName+" on "+formatDate(item.payDate)+" · "+formatCurrency(item.netPay)+"? This settles payroll against 1198. No further cash will be deducted." :
       `PAY AND POST ${item.payrollNumber}?\n\n` +
                 `Employee: ${item.employeeName}\n` +
         `Payroll date: ${formatDate(
@@ -1122,7 +1122,7 @@ const exportPayrollRegisterCsv = () => {
       const res = await api.post(
         `/api/payroll/${encodeURIComponent(
           item.payrollNumber
-        )}/pay`, {cashRevision:item.cashRevision}
+        )}/pay`, {cashRevision:item.cashRevision,settleClearing:!!item.cashRevision}
       );
 
       refreshCash(x=>x+1);
@@ -1428,7 +1428,7 @@ const exportPayrollRegisterCsv = () => {
       </div>
 
       <section style={cardStyle}>
-        {user?.role==="Admin" && <CashRegister key={cashRefresh} employees={employees} accounts={accounts} onChange={()=>setForm(f=>({...f}))}/>}
+        {user?.role==="Admin" && <CashRegister key={cashRefresh} employees={employees} accounts={accounts} onChange={()=>{setForm(f=>({...f}));loadReferenceData().catch(()=>setError("Refresh the page for updated balances."))}}/>}
         <h2 style={sectionTitleStyle}>Add Payroll Record</h2>
 
                         <div style={noticeStyle}>
@@ -2700,7 +2700,7 @@ const exportPayrollRegisterCsv = () => {
                                     : isScheduledPayDateAvailable(
                                         item.payDate
                                       )
-                                    ? (item.cashRevision?"Post existing cash":"Pay & Post")
+                                    ? (item.cashRevision?"Settle clearing":"Pay & Post")
                                     : `Scheduled ${formatDate(
                                         item.payDate
                                       )}`}
@@ -4218,6 +4218,17 @@ export default Payroll;
 function CashRegister({employees,accounts,onChange}) {
   const blank={employeeId:"",period:"",day:"",amount:"",account:"",evidence:""};
   const [entry,setEntry]=useState(blank), [rows,setRows]=useState([]), [busy,setBusy]=useState(false), [msg,setMsg]=useState("");
+  const fund=async x=>{
+    const confirmText=[x.employeeName+" · "+x.period,x.day+" · "+x.accountName+" · "+formatCurrency(x.amount),
+      "Confirm you already handed over this cash and it has no existing ledger withdrawal. This reduces the EKOS cash balance now and debits payroll clearing 1198. You cannot edit a posted payment."].join("\n");
+    if(!window.confirm(confirmText))return;
+    setBusy(true);
+    try{
+      const result=await api.post("/api/payroll/cash-register",{action:"fund",employeeId:x.employeeId,period:x.period,revision:x.revision,amount:x.amount,account:x.account,day:x.day,confirmed:true});
+      setMsg(result.data.message);setEntry(blank);onChange();
+    }catch(e){setMsg(e.response?.data?.message||"Refresh and verify the journal before retrying.")}
+    finally{await load();setBusy(false)}
+  };
   const edit=(name)=>({value:entry[name]||"",onChange:e=>setEntry({...entry,[name]:e.target.value}),style:inputStyle});
   const load=async()=>{try{const r=await api.get("/api/payroll/cash-register");setRows(r.data.data)}catch{setMsg("Unable to load unposted cash. Check the backend deployment.")}};
   useEffect(()=>{load()},[]);
@@ -4234,7 +4245,7 @@ function CashRegister({employees,accounts,onChange}) {
   };
   return <section style={cardStyle}>
     <h2 style={sectionTitleStyle}>Cash paid before payroll review</h2>
-    <p>For one full JMD cash payment per employee and pay month, including fixed stipends. Keep signed evidence. These amounts are still in the EKOS cash balance until payroll posts.</p>
+    <p>For one full JMD cash payment per employee and pay month, including fixed stipends. Keep signed evidence. Record cash once. Then post each verified payment to clearing. Payroll approval and settlement follow separately.</p>
     <details><summary style={{cursor:"pointer"}}>Record or correct cash already given</summary>
     <div style={formGridStyle}>
       <Field label="Employee"><select {...edit("employeeId")} disabled={!!entry.revision}><option value="">Select employee</option>{employees.filter(x=>x.employmentStatus==="Active"&&x.payrollEnabled!==false).map(x=><option key={x.employeeId} value={x.employeeId}>{x.fullName}</option>)}</select></Field>
@@ -4247,8 +4258,9 @@ function CashRegister({employees,accounts,onChange}) {
     <button type="button" disabled={busy} style={primaryButtonStyle} onClick={save}>{entry.revision?"Save correction":"Record cash only"}</button>{" "}
     <button type="button" onClick={()=>setEntry(blank)}>Clear</button></details>
     <p role="status">{msg}</p>
-    <button type="button" onClick={load}>Refresh unposted cash</button>
-    {rows.map(x=><p key={x.revision}><strong>{x.employeeName} · {x.period}</strong> · {x.day} · {x.accountName} · {formatCurrency(x.amount)} · {x.evidence} <button type="button" onClick={e=>{e.currentTarget.closest("section").querySelector("details").open=true; setEntry(x)}}>Correct</button></p>)}
-    {!!rows.length&&<strong>Awaiting posting · {formatCurrency(rows.reduce((a,x)=>a+x.amount,0))}</strong>}
+    <button type="button" onClick={load}>Refresh cash register</button>
+    {rows.map(x=><p key={x.revision}><strong>{x.employeeName} · {x.period}</strong> · {x.day} · {x.accountName} · {formatCurrency(x.amount)} · {x.evidence} {x.funding ? <strong style={{color:"#12613f"}}>Cash posted · {x.funding.journal} · awaiting payroll</strong> : <><button type="button" style={primaryButtonStyle} disabled={busy} onClick={()=>fund(x)}>Post to clearing</button>{" "}<button type="button" disabled={busy} onClick={e=>{e.currentTarget.closest("section").querySelector("details").open=true; setEntry(x)}}>Correct</button></>}</p>)}
+    {!!rows.length&&<div><strong>Cash not yet posted · {formatCurrency(rows.filter(x=>!x.funding).reduce((a,x)=>a+x.amount,0))}</strong>
+      <p>In clearing awaiting payroll · {formatCurrency(rows.filter(x=>x.funding).reduce((a,x)=>a+x.amount,0))}</p></div>}
   </section>
 }
