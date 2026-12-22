@@ -123,6 +123,8 @@ const labels = {
 };
 
 function DebtManager() {
+  const [portfolio,setPortfolio]=useState("Business");
+  const personal=portfolio==="Personal";
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -140,7 +142,8 @@ function DebtManager() {
     setLoading(true);
 
     try {
-      const response = await api.get("/api/debt-manager");
+      const response = await api.get("/api/debt-manager",{params:{portfolio}});
+      if(response.data.data.portfolio!==portfolio)throw new Error("Update backend first");
       setData(response.data.data);
     } catch (failure) {
       setData(null);
@@ -156,7 +159,7 @@ function DebtManager() {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [portfolio]);
 
   const mutate = async (operation) => {
     if (lock.current) return;
@@ -301,6 +304,9 @@ function DebtManager() {
   const debts = data?.debts || [];
   const payments = data?.payments || [];
 
+  const trackers=debts.filter(d=>d.trackerOnly);
+  const statementTotal=trackers.length && trackers.every(d=>!d.conflict && d.statementReviews?.length)
+    ? trackers.reduce((n,d)=>n+Math.round(d.statementReviews.at(-1).amount*100),0)/100 : null;
   const lockedBalances =
     editing &&
     payments.some(
@@ -320,27 +326,51 @@ function DebtManager() {
     <div>
       <h1>Debt Manager</h1>
 
-      <p>
-        Plan business repayments and record or link their
-        accounting entries. Only principal reduces the
-        tracked debt balance.
-      </p>
-
-      <div
-        style={{
-          ...panel,
-          background: "#fffbeb",
-        }}
-      >
-        Creating a debt registers its reviewed balance;
-        it does not record a loan receipt or create an
-        opening liability journal. Historical payments
-        are retained as recorded. Confirm old balances
-        and currency before using either repayment
-        action. Interest rates and due days are planning
-        information; interest and arrears are not
-        calculated automatically.
-      </div>
+      {data?.statementTracking && <div style={panel}>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          {["Business",...(data.canReview ? ["Personal"] : [])].map(scope =>
+            <button key={scope} type="button" aria-pressed={scope===portfolio}
+              style={{...button,background:scope===portfolio?blue:"#52647a"}}
+              disabled={busy||loading||scope===portfolio}
+              onClick={()=>{setForm(null);setEditing(null);setRepayment(null);setSearch("");setNotice("");setData(null);setPortfolio(scope);}}>
+              {scope}
+            </button>)}
+        </div>
+        <h2>{portfolio} statement balances</h2>
+        <p>Enter the closing balance from each JMD statement. The old tracker figures stay in history. Saving a statement never records a payment or changes the ledger.</p>
+        {personal && <p>Visible to administrators. Personal debts are excluded from the business view.</p>}
+        <div style={grid}>
+          {debts.filter(d=>d.trackerOnly).map(d=>{
+            const list=d.statementReviews||[], last=list.at(-1);
+            return <article key={d.debtNumber} style={{...panel,background:"#f6f9ff",marginBottom:0}}>
+              <strong>{d.debtName}</strong>
+              <h3 style={{color:blue}}>{d.conflict?"Review required":last?money(last.amount):"Awaiting statement"}</h3>
+              {last && <p>As of {last.asOf}</p>}
+              <p>Old tracker balance · {money(d.currentBalance)}</p>
+              {last && <p>Difference from tracker · {money(last.amount-d.currentBalance)}</p>}
+              {data.canReview && !d.conflict && <details>
+                <summary style={{cursor:"pointer",color:blue}}>Update statement</summary>
+                <form onSubmit={event=>{
+                  event.preventDefault();
+                  const fields=new FormData(event.currentTarget);
+                  const amount=fields.get("amount"),asOf=fields.get("asOf");
+                  if(!window.confirm(d.debtName+" · "+money(amount)+" · "+asOf+"\nSave this statement for tracking only?"))return;
+                  mutate(async()=>{
+                    await api.post("/api/debt-manager/"+encodeURIComponent(d.debtNumber)+"/statements",{amount,asOf,version:list.length});
+                    setNotice("Statement saved. No accounting entry created."); await load();
+                  });
+                }}>
+                  <label>Statement date<input required type="date" min={last?.asOf} name="asOf" style={control}/></label>
+                  <label>Closing balance (JMD)<input required type="number" min="0" step="0.01" name="amount" style={control}/></label>
+                  <button style={button} disabled={busy||loading}>Save statement</button>
+                </form>
+              </details>}
+              {list.length>0 && <details><summary>History ({list.length})</summary>{list.slice().reverse().map((x,i)=><p key={i}>{x.asOf} · {money(x.amount)}</p>)}</details>}
+            </article>
+          })}
+        </div>
+        <p>Latest statements only · {statementTotal===null?"Incomplete":money(statementTotal)}. Dates may differ. Tracker accounts are excluded from repayment plans.</p>
+      </div>}
 
       {error && (
         <div
@@ -357,13 +387,13 @@ function DebtManager() {
         </div>
       )}
 
-      <button
+      {!personal && <button
         disabled={busy || loading}
         style={button}
         onClick={() => openDebt()}
       >
-        Add Debt
-      </button>
+        Add business debt
+      </button>}
 
       <button
         disabled={busy || loading}
@@ -382,14 +412,14 @@ function DebtManager() {
 
       {data && (
         <>
-          <div style={{ ...grid, marginTop: 18 }}>
+          {!personal && debts.length>trackers.length && <div style={{ ...grid, marginTop: 18 }}>
             {[
               [
-                "Recorded current principal",
+                "Non-tracker current principal",
                 data.summary.totalCurrentDebt,
               ],
               [
-                "Recorded starting principal",
+                "Non-tracker starting principal",
                 data.summary.totalStartingDebt,
               ],
               [
@@ -408,7 +438,7 @@ function DebtManager() {
                 </h2>
               </div>
             ))}
-          </div>
+          </div>}
 
           {!!data.summary.unconfirmedDebtCount && (
             <p>
@@ -884,7 +914,7 @@ function DebtManager() {
           />
 
           <Table
-            title="Debt accounts"
+            title="Debt accounts · tracker figures may be outdated"
             headings={[
               "Debt",
               "Business / currency",
@@ -902,7 +932,7 @@ function DebtManager() {
                 {debt.lenderName}
               </span>,
 
-              `${debt.entityCode || "Not recorded"} / ${
+              `${debt.ownerLabel || debt.entityCode || "Not recorded"} / ${
                 debt.currency || "Not confirmed"
               }`,
 
@@ -918,9 +948,9 @@ function DebtManager() {
                   "Currency unconfirmed:"
               )} / ${debt.dueDay || "—"}`,
 
-              debt.status,
+              debt.trackerOnly?"Historical tracker":debt.status,
 
-              <>
+              debt.trackerOnly?"Statements only":<>
                 <button
                   disabled={busy || loading}
                   style={button}
