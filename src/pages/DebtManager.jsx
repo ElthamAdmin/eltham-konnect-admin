@@ -122,7 +122,65 @@ const labels = {
   targetPayoffDate: "Target payoff date",
 };
 
+const reviewLabels={
+ asOf:"Balance review date",current:"Current amount owed",statementDate:"Statement closing date",
+ statement:"Statement balance",limit:"Credit limit",available:"Available credit",credit:"Credit in your favour",
+ payment:"Minimum or instalment",due:"Payment due date",end:"Final instalment date",
+ apr:"Annual rate (%)",monthlyRate:"Monthly rate (%)",interest:"Statement interest",fees:"Other statement charges"
+};
+const dateFields=["asOf","statementDate","end","due"];
+const rates=["apr","monthlyRate"];
+function projection(v){
+ if(v.current==null)return "Enter current debt for a projection.";
+ if(v.current===0)return "Paid off as reported";
+ if(!v.payment)return "Payment amount missing";
+ const r=v.monthlyRate!=null?v.monthlyRate/100:v.apr!=null?v.apr/1200:null;
+ if(r==null)return "Before interest and fees: "+Math.ceil(v.current/v.payment)+" instalments at the stated payment.";
+ if(v.payment<=v.current*r)return "Payment does not cover estimated interest.";
+ let n=0,b=v.current;
+ while(b>0&&n<600){b=Math.round((b*(1+r)-v.payment)*100)/100;n++;}
+ return b>0?"Over 600 estimated payments":n+" estimated fixed monthly payments. Assumes no new charges or fees.";
+}
+function BalanceCard({d,canReview,save,busy}){
+ const history=d.balanceReviews||[], v=history.at(-1)||{},prior=history.at(-2);
+ const [editingNow,setEditingNow]=useState(false);
+ const old=d.statementReviews?.at(-1);
+ const initial=history.length?v:{statementDate:old?.asOf,statement:old?.amount};
+ const remaining=v.current===0?"Paid off":v.current!=null?money(v.current):"Current debt unknown";
+ return <article style={{...panel,background:"#f7faff",minWidth:0}}>
+  <strong>{d.debtName}</strong>
+  <h3 style={{color:v.current===0?"#087353":blue}}>{remaining}</h3>
+  {v.asOf&&<small>Reviewed {v.asOf}</small>}
+  {Object.entries(reviewLabels).filter(([k])=>!["asOf","current"].includes(k)&&initial[k]!=null).map(([k,label])=>
+   <div key={k} style={{display:"flex",justifyContent:"space-between",gap:12,borderBottom:"1px solid #dfe7f1",padding:"7px 0",flexWrap:"wrap"}}>
+    <span>{k==="payment"&&v.current===0?"Prior statement minimum":label}</span>
+    <strong>{dateFields.includes(k)?initial[k]:rates.includes(k)?initial[k]+"%":money(initial[k])}</strong>
+   </div>)}
+  {v.current!=null&&prior?.current!=null&&<p>Change since previous review · {money(v.current-prior.current)}</p>}
+  {v.current!==0&&v.due&&<p>Check payment status by {v.due}. No automatic payment.</p>}
+  <p>{projection(v)}</p>
+  {canReview&&!d.conflict&&<button style={button} disabled={busy} onClick={()=>setEditingNow(!editingNow)}>{editingNow?"Cancel":"Update balances"}</button>}
+  {editingNow&&<form onSubmit={event=>{
+    event.preventDefault();
+    const fields=Object.fromEntries(new FormData(event.currentTarget));
+    if(window.confirm("Save this review for "+d.debtName+"? No ledger posting."))save({...fields,id:d.debtNumber,version:history.length});
+  }}>
+    <p>JMD amounts. Leave unknown values blank. Check every carried-forward field before saving.</p>
+    {Object.entries(reviewLabels).map(([k,label])=><label key={k} style={{display:"block",marginBottom:8}}>{label}
+      <input name={k} style={control} type={dateFields.includes(k)?"date":"number"} required={k==="asOf"}
+       min={k==="asOf"?v.asOf:dateFields.includes(k)?undefined:0} step={dateFields.includes(k)?undefined:rates.includes(k)?"0.00001":"0.01"} defaultValue={initial[k]??""}/>
+    </label>)}
+    <button disabled={busy} style={button}>Save review</button>
+  </form>}
+  <details style={{marginTop:12}}><summary>Balance and statement history</summary>
+    {history.slice().reverse().map((x,i)=><p key={i}>{x.asOf} · Owed {money(x.current)} · Credit {money(x.credit)}</p>)}
+    {(d.statementReviews||[]).slice().reverse().map((x,i)=><p key={i}>Statement {x.asOf} · {money(x.amount)}</p>)}
+  </details>
+ </article>;
+}
+
 function DebtManager() {
+  const [batch,setBatch]=useState(null);
   const [portfolio,setPortfolio]=useState("Business");
   const personal=portfolio==="Personal";
   const [data, setData] = useState(null);
@@ -143,7 +201,7 @@ function DebtManager() {
 
     try {
       const response = await api.get("/api/debt-manager",{params:{portfolio}});
-      if(response.data.data.portfolio!==portfolio)throw new Error("Update backend first");
+      if(!response.data.data.balanceTracking||response.data.data.portfolio!==portfolio)throw new Error("Update backend first");
       setData(response.data.data);
     } catch (failure) {
       setData(null);
@@ -305,8 +363,12 @@ function DebtManager() {
   const payments = data?.payments || [];
 
   const trackers=debts.filter(d=>d.trackerOnly);
-  const statementTotal=trackers.length && trackers.every(d=>!d.conflict && d.statementReviews?.length)
-    ? trackers.reduce((n,d)=>n+Math.round(d.statementReviews.at(-1).amount*100),0)/100 : null;
+  const known=trackers.filter(d=>!d.conflict&&d.balanceReviews?.at(-1)?.current!=null);
+  const currentTotal=known.length&&known.length===trackers.length?known.reduce((n,d)=>n+Math.round(100*d.balanceReviews.at(-1).current),0)/100:null;
+  const saveReview=payload=>mutate(async()=>{
+    await api.post("/api/debt-manager/balance-reviews",payload);
+    setBatch(null);setNotice("Balance review saved. No accounting entry created.");await load();
+  });
   const lockedBalances =
     editing &&
     payments.some(
@@ -332,44 +394,33 @@ function DebtManager() {
             <button key={scope} type="button" aria-pressed={scope===portfolio}
               style={{...button,background:scope===portfolio?blue:"#52647a"}}
               disabled={busy||loading||scope===portfolio}
-              onClick={()=>{setForm(null);setEditing(null);setRepayment(null);setSearch("");setNotice("");setData(null);setPortfolio(scope);}}>
+              onClick={()=>{setForm(null);setEditing(null);setRepayment(null);setSearch("");setNotice("");setData(null);setBatch(null);setPortfolio(scope);}}>
               {scope}
             </button>)}
         </div>
-        <h2>{portfolio} statement balances</h2>
-        <p>Enter the closing balance from each JMD statement. The old tracker figures stay in history. Saving a statement never records a payment or changes the ledger.</p>
-        {personal && <p>Visible to administrators. Personal debts are excluded from the business view.</p>}
-        <div style={grid}>
-          {debts.filter(d=>d.trackerOnly).map(d=>{
-            const list=d.statementReviews||[], last=list.at(-1);
-            return <article key={d.debtNumber} style={{...panel,background:"#f6f9ff",marginBottom:0}}>
-              <strong>{d.debtName}</strong>
-              <h3 style={{color:blue}}>{d.conflict?"Review required":last?money(last.amount):"Awaiting statement"}</h3>
-              {last && <p>As of {last.asOf}</p>}
-              <p>Old tracker balance · {money(d.currentBalance)}</p>
-              {last && <p>Difference from tracker · {money(last.amount-d.currentBalance)}</p>}
-              {data.canReview && !d.conflict && <details>
-                <summary style={{cursor:"pointer",color:blue}}>Update statement</summary>
-                <form onSubmit={event=>{
-                  event.preventDefault();
-                  const fields=new FormData(event.currentTarget);
-                  const amount=fields.get("amount"),asOf=fields.get("asOf");
-                  if(!window.confirm(d.debtName+" · "+money(amount)+" · "+asOf+"\nSave this statement for tracking only?"))return;
-                  mutate(async()=>{
-                    await api.post("/api/debt-manager/"+encodeURIComponent(d.debtNumber)+"/statements",{amount,asOf,version:list.length});
-                    setNotice("Statement saved. No accounting entry created."); await load();
-                  });
-                }}>
-                  <label>Statement date<input required type="date" min={last?.asOf} name="asOf" style={control}/></label>
-                  <label>Closing balance (JMD)<input required type="number" min="0" step="0.01" name="amount" style={control}/></label>
-                  <button style={button} disabled={busy||loading}>Save statement</button>
-                </form>
-              </details>}
-              {list.length>0 && <details><summary>History ({list.length})</summary>{list.slice().reverse().map((x,i)=><p key={i}>{x.asOf} · {money(x.amount)}</p>)}</details>}
-            </article>
-          })}
+        <h2>{portfolio} balances</h2>
+        <p>Statement balances are historical. Current amounts and available credit are shown separately. Updates do not post payments or change the ledger.</p>
+        {personal&&<p>Personal trackers are visible to all administrators.</p>}
+        {data.canReview&&personal&&<details style={{...panel,background:"#f2f7ff"}}>
+          <summary style={{cursor:"pointer"}}>Import initial balances</summary>
+          <p>Choose the private EKOS JSON file for both tabs. Check all five accounts below before saving.</p>
+          <input type="file" accept=".json" onChange={async event=>{
+            setBatch(null);setError("");
+            try{
+              const file=event.target.files[0];
+              if(!file||file.size>16000)throw Error();
+              const contents=JSON.parse(await file.text());
+              if(contents.format!=="EKOS-Debt-2"||!Array.isArray(contents.accounts)||contents.accounts.length!==5||contents.accounts.some(x=>!x||typeof x.name!=="string"||Object.values(x).some(y=>!["string","number"].includes(typeof y))))throw Error();
+              setBatch(contents);
+            }catch{setError("Choose the private EKOS balance file.");}
+          }}/>
+          {batch&&<>{batch.accounts.map(x=><p key={x.id}><strong>{x.name}</strong> · {Object.entries(reviewLabels).filter(([k])=>x[k]!=null).map(([k,l])=>l+" "+x[k]).join(" · ")}</p>)}
+          <button disabled={busy||loading} style={button} onClick={()=>{if(window.confirm("Save reviews for all five accounts, including the personal payday loan?"))saveReview(batch);}}>Save five reviews</button></>}
+        </details>}
+        <p><strong>Current debt · {currentTotal===null?"Incomplete":money(currentTotal)}</strong> · {known.length} of {trackers.length} trackers reported. Credits are separate.</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,300px),1fr))",gap:12}}>
+         {trackers.map(d=><BalanceCard key={d.debtNumber+"-"+(d.balanceReviews?.length||0)} d={d} canReview={data.canReview} busy={busy||loading} save={saveReview}/>)}
         </div>
-        <p>Latest statements only · {statementTotal===null?"Incomplete":money(statementTotal)}. Dates may differ. Tracker accounts are excluded from repayment plans.</p>
       </div>}
 
       {error && (
@@ -950,7 +1001,7 @@ function DebtManager() {
 
               debt.trackerOnly?"Historical tracker":debt.status,
 
-              debt.trackerOnly?"Statements only":<>
+              debt.trackerOnly?"Balance tracking":<>
                 <button
                   disabled={busy || loading}
                   style={button}
