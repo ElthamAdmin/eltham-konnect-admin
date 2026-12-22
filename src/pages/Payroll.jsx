@@ -126,6 +126,8 @@ function PayrollRuleCoverage() {
     {!years ? <p>Checking dates…</p> : !years.length ? <p>Check unavailable. Verify the rule for your pay date before processing.</p> :
       years.map(r=><p key={r.year}><b>{r.year}</b> · {r.gaps ? r.gaps+" days without a rule, starting "+r.firstGap : "No missing dates"}
         {r.overlaps ? " · "+r.overlaps+" overlapping days, starting "+r.firstOverlap : " · No overlaps"}</p>)}
+    <p><b>2027 monthly payroll</b> · HEART is zero through JMD 14,444 of monthly employer gross. Above that, 3% applies to the full month. The record crossing the threshold includes the catch-up amount.</p>
+    <p>Previews include approved and paid rows only, plus the employee being reviewed. Approve and settle in the same order. Check that all eligible pay is included. Exemptions and other pay frequencies require separate review.</p>
     <small>Use only dates with one verified rule. This check does not validate the rates.</small>
   </section>;
 }
@@ -935,6 +937,7 @@ const exportPayrollRegisterCsv = () => {
         `Payroll date: ${formatDate(
           item.payDate
         )}\n\n` +
+        (String(item.payPeriod).startsWith("2027-") ? "HEART and employer cost will be recalculated using prior approvals. Settle in approval order.\n" : "") +
         `Approval will not withdraw money yet.`
     );
 
@@ -1924,10 +1927,11 @@ const exportPayrollRegisterCsv = () => {
               />
 
               <Metric
-                label="HEART Employer"
+                label={preview.statutoryRuleSnapshot?.monthlyHeart ? "HEART estimate · employer" : "HEART Employer"}
                 value={formatCurrency(preview.heartEmployer)}
               />
 
+              {preview.statutoryRuleSnapshot?.monthlyHeart && <Metric label="Employer HEART for month incl. preview" value={formatCurrency(preview.statutoryRuleSnapshot.monthlyHeart.employerTotalCents/100)}/>}
               <Metric
                 label="Total Employer Contributions"
                 value={formatCurrency(
