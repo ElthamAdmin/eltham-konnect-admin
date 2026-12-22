@@ -41,6 +41,124 @@ const money = (value) =>
         }
       )}`;
 
+const names27="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const setup27={cash:"Opening business cash",floor:"Minimum cash reserve",card:"Opening Business Edge debt"};
+const fields27={sales:"Revenue target",fixed:"Fixed operating costs",variable:"Variable costs (% of revenue)",receipts:"Cash receipts",outflows:"Cash outflows except Edge payments",charges:"New Edge purchases",finance:"Edge interest and fees",payment:"Edge payment target"};
+const endpoint27="/api/budgets/forecast/2027/EK-SP-2026";
+const blank27=()=>({...Object.fromEntries(Object.keys(setup27).map(k=>[k,""])),months:names27.map(()=>Object.fromEntries(Object.keys(fields27).map(k=>[k,""])))});
+function project27(input){
+ const num=v=>v===""||v==null?null:Math.round(Number(v)*100);
+ const has=(...values)=>values.every(Number.isSafeInteger);
+ let cash=num(input.cash),card=num(input.card);
+ const floor=num(input.floor);
+ return input.months.map(m=>{
+  const [sales,fixed,variable,receipts,outflows,charges,finance,payment]=["sales","fixed","variable","receipts","outflows","charges","finance","payment"].map(k=>num(m[k]));
+  const costs=has(sales,fixed,variable)?fixed+Number((BigInt(sales)*BigInt(variable)+5000n)/10000n):null;
+  const income=has(costs,sales)?sales-costs:null;
+  const even=has(fixed,variable)&&variable<10000?Number((BigInt(fixed)*10000n+BigInt(9999-variable))/BigInt(10000-variable)):null;
+  cash=has(cash,receipts,outflows,payment)?cash+receipts-outflows-payment:null;
+  card=has(card,charges,finance,payment)?card+charges+finance-payment:null;
+  const alerts=[];
+  if(cash!=null&&cash<0)alerts.push("Cash shortfall");
+  else if(has(cash,floor)&&cash<floor)alerts.push("Below reserve");
+  if(income!=null&&income<0)alerts.push("Operating loss");
+  if(card!=null&&card<0)alerts.push("Edge credit – check payment");
+  if(variable===10000)alerts.push("Check margin");
+  if(!has(cash,card,income,floor))alerts.push("Incomplete");
+  return {sales,costs,income,even,cash,card,alerts};
+ });
+}
+function Annual27({onMonth}){
+ const [view,V]=useState(null),[inputs,I]=useState(null),[index,N]=useState(0);
+ const [dirty,D]=useState(false),[busy,B]=useState(false),[msg,M]=useState(""),[err,E]=useState("");
+ const [refresh,R]=useState(0),[open,O]=useState(false);
+ useEffect(()=>{
+   if(!open)return;
+   let cancelled=false;
+   B(true);E("");
+   api.get(endpoint27).then(({data})=>{
+     if(cancelled)return;
+     V(data);I(data.inputs||blank27());D(false);
+   }).catch(e=>{if(!cancelled)E(e.response?.data?.message||"Forecast unavailable. Check backend deployment.");})
+   .finally(()=>{if(!cancelled)B(false);});
+   return ()=>{cancelled=true;};
+ },[open,refresh]);
+ useEffect(()=>{
+   if(!dirty)return;
+   const ask=e=>{e.preventDefault();e.returnValue="";};
+   window.addEventListener("beforeunload",ask);
+   return ()=>window.removeEventListener("beforeunload",ask);
+ },[dirty]);
+ const update=x=>{I(x);D(true);M("");E("");};
+ const save=async e=>{
+   e.preventDefault();B(true);M("");E("");
+   try{
+    const {data}=await api.put(endpoint27,{revision:view.revision,inputs});
+    V({...view,revision:data.revision});I(data.inputs);D(false);M("Forecast saved. No ledger or debt changes.");
+   }catch(x){E(x.response?.data?.message||"Save not confirmed. Check before retrying.");}
+   finally{B(false);}
+ };
+ const fmt=x=>x==null?"—":money(x/100).replace(/^JMD\s*/,"");
+ const plan=inputs?project27(inputs):[];
+ const total=k=>plan.every(x=>x[k]!=null)?plan.reduce((s,x)=>s+x[k],0):null;
+ const ref=view?.reference;
+ const field=(key,label,annual)=>(
+  <label key={key}>{label}
+   <input disabled={!view.canEdit||busy} type="number" min="0" max={key==="variable"?100:9999999999.99} step="0.01" placeholder="Unknown"
+    value={annual?inputs[key]:inputs.months[index][key]} onChange={e=>{
+      const value=e.target.value;
+      if(value!==""&&!/^\d{1,10}(\.\d{0,2})?$/.test(value))return;
+      if(key==="variable"&&Number(value)>100)return;
+      update(annual?{...inputs,[key]:value}:{...inputs,months:inputs.months.map((m,i)=>i===index?{...m,[key]:value}:m)});
+    }}/>
+  </label>);
+ const shown=view?.months[index];
+ const signal=(g,expense)=>g.issue||(expense&&g.actual>g.planned?"Over budget":!expense&&g.actual<g.planned?"Below target":"Recorded");
+ return <section style={{...panel,borderTop:"4px solid #0e7490"}}>
+  <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+   <h2 style={{margin:0}}>2027 financial plan · JMD</h2>
+   <button type="button" disabled={busy} onClick={()=>{if(open&&dirty&&!window.confirm("Discard unsaved forecast changes?"))return;D(false);O(!open);M("");}}>{open?"Close plan":"Open 2027 plan"}</button>
+  </div>
+  {open&&<>
+   <p>Eltham Konnect · EK-SP-2026 · January–December 2027. Separate from the account budgets below. Only administrators can save.</p>
+   {busy&&<p role="status">Working…</p>}
+   {err&&<p role="alert" style={errorStyle}>{err}</p>}
+   <button disabled={busy} type="button" onClick={()=>{if(!dirty||window.confirm("Discard edits and refresh comparisons?")){M("");R(refresh+1);}}}>Refresh plan and ledger</button>
+   {view&&inputs&&<>
+    <div style={{...grid,marginTop:16}}>{[["Annual revenue",total("sales")],["Operating result",total("income")],["December cash",plan[11].cash],["December Edge debt",plan[11].card==null?null:Math.max(0,plan[11].card)]].map(([k,v])=><div style={{padding:14,background:"#eef5ff",borderRadius:9}} key={k}>{k}<div style={{color:"#103b79",fontWeight:700,fontSize:19}}>{fmt(v)}</div></div>)}</div>
+    <p><strong>January 2028 review</strong> · {plan[11].card==null?"Complete the card forecast first.":plan[11].card>0?"Projected debt remains.":"No projected Edge debt."} {plan[11].cash!=null&&inputs.floor!==""?(plan[11].cash>=Number(inputs.floor)*100?"Reserve target met in December.":"December reserve shortfall."):"Reserve status unknown."} No automatic LLC activation.</p>
+    <form onSubmit={save}>
+     <fieldset disabled={busy}>
+      <h3>Opening figures · January 1</h3>
+      <p>Business Edge reference · {ref?.date?money(ref.statement)+" statement on "+ref.date:"No statement"} · {ref?.current!=null?money(ref.current)+" owed on "+ref.asOf:"Current debt unknown"}. Verify opening figures separately.</p>
+      <div style={grid}>{Object.entries(setup27).map(([k,l])=>field(k,l,true))}</div>
+      <label>Forecast month<select value={index} onChange={e=>N(Number(e.target.value))}>{names27.map((n,i)=><option key={n} value={i}>{n} 2027</option>)}</select></label>
+      <p>Leave unknown amounts blank. Enter 0 only for confirmed zeros. A missing cash or card input stops that forecast from rolling forward.</p>
+      <div style={grid}>{Object.entries(fields27).map(([k,l])=>field(k,l,false))}</div>
+      <p>Operating result uses revenue less fixed and variable costs before finance and tax. Break-even uses fixed costs divided by the contribution margin. Cash uses receipts less outflows and the Edge payment. Count each cash movement once. Enter purchases and finance charges separately for the card.</p>
+      {view.canEdit&&<div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center"}}>
+       <button type="button" disabled={index===11} onClick={()=>{if(window.confirm("Copy this month into blank fields only for all remaining months?"))update({...inputs,months:inputs.months.map((m,i)=>i<=index?m:Object.fromEntries(Object.entries(m).map(([k,v])=>[k,v===""?inputs.months[index][k]:v])))})}}>Fill later blanks</button>
+       <button type="submit" disabled={!dirty}>Save 2027 forecast</button>
+       {dirty&&<b>Unsaved edits</b>}
+      </div>}
+     </fieldset>
+    </form>
+    {msg&&<p role="status">{msg}</p>}
+    <h3>Monthly forecast · JMD</h3>
+    <div style={{overflowX:"auto"}}><table><thead><tr>{["Month","Revenue","Costs","Operating result","Break-even sales","Closing cash","Edge debt","Alerts"].map(k=><th key={k}>{k}</th>)}</tr></thead>
+     <tbody>{plan.map((p,i)=><tr key={i} style={{background:index===i?"#edf6ff":"white"}}><td><button type="button" onClick={()=>N(i)}>{names27[i]}</button></td>
+      {[p.sales,p.costs,p.income,p.even,p.cash,p.card==null?null:Math.max(0,p.card)].map((v,j)=><td key={j} style={{color:v<0?"#ae2020":"#172b48"}}>{fmt(v)}</td>)}
+      <td style={{color:"#92400e"}}>{p.alerts.join(" · ")||"—"}</td></tr>)}</tbody></table></div>
+    <h3>{names27[index]} · monthly account plans versus recorded ledger activity</h3>
+    <p>Only covered accounts are shown. Missing, unconfirmed or overlapping entries prevent an actual total. Refresh after changing account plans.</p>
+    <div style={grid}>{[["Revenue",shown.sales,false],["Operating costs",shown.costs,true]].map(([k,g,expense])=><div key={k} style={panel}><strong>{k} · {signal(g,expense)}</strong><p>Account plans {money(g.planned)} · Recorded {money(g.actual)}</p>
+      <p>Recorded minus account plans · {money(g.actual==null?null:g.actual-g.planned)}</p></div>)}</div>
+    <button type="button" onClick={()=>onMonth(index)}>Show {names27[index]} account plans below</button>
+   </>}
+  </>}
+ </section>
+}
+
 function Budgeting() {
   const [entities, setEntities] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -563,6 +681,7 @@ function Budgeting() {
         </p>
       </section>
 
+      {entityCode==="EK-SP-2026"&&!unassigned&&<Annual27 onMonth={i=>{if(!form||window.confirm("Close the account plan editor?")){setForm(null);setMonth("2027-"+String(i+1).padStart(2,"0"));setFrequency("Monthly");setRevision(v=>v+1);}}}/>}
       <div style={{ ...panel, background: "#fff7ed" }}>
         <strong>
           Incomplete records are not savings.
