@@ -43,7 +43,7 @@ const money = (value) =>
 
 const names27="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 const setup27={cash:"Opening business cash",floor:"Minimum cash reserve",card:"Opening Business Edge debt"};
-const fields27={sales:"Revenue target",fixed:"Fixed operating costs",variable:"Variable costs (% of revenue)",receipts:"Cash receipts",outflows:"Cash outflows except Edge payments",charges:"New Edge purchases",finance:"Edge interest and fees",payment:"Edge payment target"};
+const fields27={sales:"Revenue target",fixed:"Fixed operating costs",variable:"Variable costs (% of revenue)",receipts:"Cash receipts",outflows:"Cash outflows except Edge payments",charges:"New Edge purchases",finance:"Edge interest and fees",payment:"Edge paid by business",ownerPayment:"Edge paid directly by owner"};
 const endpoint27="/api/budgets/forecast/2027/EK-SP-2026";
 const blank27=()=>({...Object.fromEntries(Object.keys(setup27).map(k=>[k,""])),months:names27.map(()=>Object.fromEntries(Object.keys(fields27).map(k=>[k,""])))});
 function project27(input){
@@ -57,7 +57,8 @@ function project27(input){
   const income=has(costs,sales)?sales-costs:null;
   const even=has(fixed,variable)&&variable<10000?Number((BigInt(fixed)*10000n+BigInt(9999-variable))/BigInt(10000-variable)):null;
   cash=has(cash,receipts,outflows,payment)?cash+receipts-outflows-payment:null;
-  card=has(card,charges,finance,payment)?card+charges+finance-payment:null;
+  const owner=num(m.ownerPayment??"0");
+  card=has(card,charges,finance,payment,owner)?card+charges+finance-payment-owner:null;
   const alerts=[];
   if(cash!=null&&cash<0)alerts.push("Cash shortfall");
   else if(has(cash,floor)&&cash<floor)alerts.push("Below reserve");
@@ -78,7 +79,8 @@ function Annual27({onMonth}){
    B(true);E("");
    api.get(endpoint27).then(({data})=>{
      if(cancelled)return;
-     V(data);I(data.inputs||blank27());D(false);
+     if(!data.splitFunding){E("Deploy the updated planning backend first.");return;}
+     V(data);I(data.inputs?{...data.inputs,months:data.inputs.months.map(m=>({ownerPayment:"0",...m}))}:blank27());D(false);
    }).catch(e=>{if(!cancelled)E(e.response?.data?.message||"Forecast unavailable. Check backend deployment.");})
    .finally(()=>{if(!cancelled)B(false);});
    return ()=>{cancelled=true;};
@@ -130,12 +132,24 @@ function Annual27({onMonth}){
     <form onSubmit={save}>
      <fieldset disabled={busy}>
       <h3>Opening figures · January 1</h3>
+      {view.canEdit&&<details><summary>Import owner-funded Edge estimates</summary>
+      <p>Paste the payment schedule from Debt Manager → Personal. This sets all 12 business payments and purchases to zero, replaces owner targets and finance charges, and leaves the opening debt unchanged. Enter your verified January balance separately.</p>
+      <button type="button" onClick={()=>{
+        const text=window.prompt("Paste the 2027 Edge schedule. Review before saving.");
+        if(!text)return;
+        try{
+         const x=JSON.parse(text);
+         if(!/^\d{1,8}(\.\d{1,2})?$/.test(x.edge27)||!Array.isArray(x.months)||x.months.length!==12||!x.months.every(r=>Array.isArray(r)&&r.length===2&&r.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=999999999999)))throw Error();
+         if(inputs.card!==""&&+inputs.card!==+x.edge27){E("Opening debt differs. Recalculate the private schedule first.");return;}
+         if(window.confirm("Replace all Edge assumptions using starting debt JMD "+x.edge27+"? This will change the draft only."))update({...inputs,months:inputs.months.map((m,j)=>({...m,charges:"0",payment:"0",ownerPayment:(x.months[j][0]/100).toFixed(2),finance:(x.months[j][1]/100).toFixed(2)}))});
+        }catch{E("Invalid schedule. Copy only the Edge export.");}
+      }}>Paste salary-funded schedule</button></details>}
       <p>Business Edge reference · {ref?.date?money(ref.statement)+" statement on "+ref.date:"No statement"} · {ref?.current!=null?money(ref.current)+" owed on "+ref.asOf:"Current debt unknown"}. Verify opening figures separately.</p>
       <div style={grid}>{Object.entries(setup27).map(([k,l])=>field(k,l,true))}</div>
       <label>Forecast month<select value={index} onChange={e=>N(Number(e.target.value))}>{names27.map((n,i)=><option key={n} value={i}>{n} 2027</option>)}</select></label>
       <p>Leave unknown amounts blank. Enter 0 only for confirmed zeros. A missing cash or card input stops that forecast from rolling forward.</p>
       <div style={grid}>{Object.entries(fields27).map(([k,l])=>field(k,l,false))}</div>
-      <p>Operating result uses revenue less fixed and variable costs before finance and tax. Break-even uses fixed costs divided by the contribution margin. Cash uses receipts less outflows and the Edge payment. Count each cash movement once. Enter purchases and finance charges separately for the card.</p>
+      <p>Operating result uses revenue less fixed and variable costs before finance and tax. Break-even uses fixed costs divided by the contribution margin. Only business-funded Edge payments reduce cash. Both payment sources reduce debt. Existing targets remain business-funded until you change them. Count each cash movement once. Enter purchases and finance charges separately for the card.</p>
       {view.canEdit&&<div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center"}}>
        <button type="button" disabled={index===11} onClick={()=>{if(window.confirm("Copy this month into blank fields only for all remaining months?"))update({...inputs,months:inputs.months.map((m,i)=>i<=index?m:Object.fromEntries(Object.entries(m).map(([k,v])=>[k,v===""?inputs.months[index][k]:v])))})}}>Fill later blanks</button>
        <button type="submit" disabled={!dirty}>Save 2027 forecast</button>
@@ -145,9 +159,9 @@ function Annual27({onMonth}){
     </form>
     {msg&&<p role="status">{msg}</p>}
     <h3>Monthly forecast · JMD</h3>
-    <div style={{overflowX:"auto"}}><table><thead><tr>{["Month","Revenue","Costs","Operating result","Break-even sales","Closing cash","Edge debt","Alerts"].map(k=><th key={k}>{k}</th>)}</tr></thead>
+    <div style={{overflowX:"auto"}}><table><thead><tr>{["Month","Revenue","Costs","Operating result","Break-even sales","Closing cash","Edge debt","Business paid","Owner paid","Alerts"].map(k=><th key={k}>{k}</th>)}</tr></thead>
      <tbody>{plan.map((p,i)=><tr key={i} style={{background:index===i?"#edf6ff":"white"}}><td><button type="button" onClick={()=>N(i)}>{names27[i]}</button></td>
-      {[p.sales,p.costs,p.income,p.even,p.cash,p.card==null?null:Math.max(0,p.card)].map((v,j)=><td key={j} style={{color:v<0?"#ae2020":"#172b48"}}>{fmt(v)}</td>)}
+      {[p.sales,p.costs,p.income,p.even,p.cash,p.card==null?null:Math.max(0,p.card),...["payment","ownerPayment"].map(k=>inputs.months[i][k]===""?null:Math.round(Number(inputs.months[i][k])*100))].map((v,j)=><td key={j} style={{color:v<0?"#ae2020":"#172b48"}}>{fmt(v)}</td>)}
       <td style={{color:"#92400e"}}>{p.alerts.join(" · ")||"—"}</td></tr>)}</tbody></table></div>
     <h3>{names27[index]} · monthly account plans versus recorded ledger activity</h3>
     <p>Only covered accounts are shown. Missing, unconfirmed or overlapping entries prevent an actual total. Refresh after changing account plans.</p>

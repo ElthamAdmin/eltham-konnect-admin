@@ -390,7 +390,7 @@ function DebtManager() {
 
       {data?.statementTracking && <div style={panel}>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          {["Business",...(data.canReview ? ["Personal"] : [])].map(scope =>
+          {["Business",...(data.ownerAccess ? ["Personal"] : [])].map(scope =>
             <button key={scope} type="button" aria-pressed={scope===portfolio}
               style={{...button,background:scope===portfolio?blue:"#52647a"}}
               disabled={busy||loading||scope===portfolio}
@@ -400,7 +400,8 @@ function DebtManager() {
         </div>
         <h2>{portfolio} balances</h2>
         <p>Statement balances are historical. Current amounts and available credit are shown separately. Updates do not post payments or change the ledger.</p>
-        {personal&&<p>Personal trackers are visible to all administrators.</p>}
+        {personal&&data.ownerAccess&&<OwnerTools edge={data.edgeReview}/>}
+        {!personal&&data.ownerAccess&&<p>Open Personal for salary planning and direct owner payments. Business Edge balance updates only record snapshots.</p>}
         {data.canReview&&personal&&<details style={{...panel,background:"#f2f7ff"}}>
           <summary style={{cursor:"pointer"}}>Import initial balances</summary>
           <p>Choose the private EKOS JSON file for both tabs. Check all five accounts below before saving.</p>
@@ -1149,3 +1150,77 @@ function Table({ title, headings, rows }) {
 }
 
 export default DebtManager;
+const monthLabels="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const privateFields={salary:"Net salary",extra:"Net overtime",remit:"Remittance received (JMD)",living:"Living costs excluding loans and cards",loan:"Unsecured instalment",payday:"Payday instalment",visa:"Classic payment",reserve:"Personal savings target",target:"Owner payment to Edge",minimum:"Edge minimum estimate",fees:"Estimated new card fees"};
+const ownerURL="/api/debt-manager/owner-plan";
+function salaryRows(p){
+ const c=x=>Math.round(Number(x)*100);
+ let balance=c(p.opening);
+ return p.rows.map(m=>{
+  const free=c(m.salary)+c(m.extra)+c(m.remit)-c(m.living)-c(m.loan)-c(m.payday)-c(m.visa);
+  const interest=Number((BigInt(balance)*BigInt(c(p.rate))+5000n)/10000n);
+  const due=balance+interest+c(m.fees);
+  const pay=Math.min(c(m.target),due);
+  const left=free-pay-c(m.reserve);
+  const alert=[pay<Math.min(due,c(m.minimum))?"Below minimum":"",left<0?"Funding gap":"",due&&pay<=interest+c(m.fees)?"No reduction":""].filter(Boolean).join(" · ");
+  balance=due-pay;
+  return {free,interest,pay,left,balance,alert};
+ });
+}
+function OwnerTools({edge}){
+ const [doc,set]=useState(null),[busy,lock]=useState(false),[msg,say]=useState(""),[dirty,mark]=useState(false),[i,pick]=useState(0);
+ const [receipt,R]=useState({day:"",amount:"",ref:"",confirm:false});
+ useEffect(()=>{let ok=true;api.get(ownerURL).then(({data})=>{
+ if(ok)set({...data,plan:data.plan||{opening:String(edge?.current??""),rate:String(edge?.monthlyRate??""),rows:monthLabels.map(()=>Object.fromEntries(Object.keys(privateFields).map(k=>[k,"0"])))}});
+ }).catch(()=>{if(ok)say("Owner data unavailable. Check owner access and reload.")});return()=>{ok=false}},[edge]);
+ if(!doc)return <p>{msg||"Loading owner tools…"}</p>;
+ const p=doc.plan,edit=x=>{mark(true);set({...doc,plan:x});say("")};
+ const change=(k,v)=>edit({...p,rows:p.rows.map((m,j)=>i===j?{...m,[k]:v}:m)});
+ const valid=[p.opening,p.rate,...p.rows.flatMap(Object.values)].every(x=>/^\d{1,8}(\.\d{1,2})?$/.test(x))&&Number(p.rate)<=100;
+ const rows=valid?salaryRows(p):[];
+ const clearance=rows.findIndex((r,j)=>r.balance===0&&rows.slice(j).every(v=>v.balance===0));
+ const fmt=v=>money(v/100);
+ const input=(label,value,fn)=><label key={label}>{label}<input style={{display:"block",width:"100%",padding:8}} type="number" min="0" step="0.01" value={value} onChange={e=>fn(e.target.value)}/></label>;
+ async function submit(post){
+ if(busy)return;
+ if(post&&!window.confirm("Post a real JMD "+receipt.amount+" owner contribution for "+receipt.day+"? Debit 2200 and credit 3010. No bank transfer."))return;
+ lock(true);say("");
+ try{
+ if(post){
+ const {data}=await api.post(ownerURL+"/paid",{...receipt,ledger:doc.ledger});
+ set({...doc,ledger:null,receipts:[{...receipt,journal:data.journal},...doc.receipts]});
+ R({day:"",amount:"",ref:"",confirm:false});say("Posted "+data.journal+". Refresh and verify the bank balance before another entry.");
+ }else{
+ const {data}=await api.put(ownerURL,{revision:doc.revision,plan:p});
+ set({...doc,revision:data.revision});mark(false);say("Private plan saved. No accounting changes.");
+ }
+ }catch(e){say(e.response?.data?.message||"Unable to confirm. Refresh and review before retrying.")}finally{lock(false)}
+ }
+ return <section style={{...panel,borderTop:"4px solid #007e76",marginTop:16}}>
+ <h2>Owner finance · 2027</h2>
+ <p>Private planning · JMD. Review all zero defaults. Starting debt is an estimate until year end. Save before switching tabs.</p>
+ <fieldset disabled={busy} style={{border:0,padding:0}}>
+ <div style={grid}>{input("Opening Edge debt",p.opening,v=>edit({...p,opening:v}))}{input("Monthly interest (%)",p.rate,v=>edit({...p,rate:v}))}
+ <label>Month<select value={i} onChange={e=>pick(+e.target.value)}>{monthLabels.map((n,j)=><option key={n} value={j}>{n} 2027</option>)}</select></label></div>
+ <div style={{...grid,marginBlock:15}}>{Object.entries(privateFields).map(([k,l])=>input(l,p.rows[i][k],v=>change(k,v)))}</div>
+ <button style={button} onClick={()=>{if(window.confirm("Replace all later months with this month? Remittances and fees stay separate. Payday stops after March."))edit({...p,rows:p.rows.map((m,j)=>j<=i?m:{...p.rows[i],remit:m.remit,fees:m.fees,payday:j>=3?"0":p.rows[i].payday})})}}>Repeat through December</button>{" "}
+ <button style={button} disabled={!valid||!dirty} onClick={()=>submit(false)}>Save private plan</button> {dirty?"Unsaved":""}
+ {!valid?<p>Complete amounts with up to two decimals. Check rate.</p>:<>
+ <p>Fixed monthly rate, month-end payments, no purchases. Savings are set aside before calculating remaining cash. Negative values need funding. Verify each actual minimum.</p>
+ <div style={{overflowX:"auto"}}><table style={{width:"100%",textAlign:"right",whiteSpace:"nowrap"}}><thead><tr>{["Month","Before savings & Edge","Interest","Owner payment","Cash left","Edge debt","Check"].map(x=><th key={x}>{x}</th>)}</tr></thead>
+ <tbody>{rows.map((r,j)=><tr key={j} style={{background:i===j?"#dceeff":j%2?"#f3f7fb":"white",color:r.alert?"#9c3400":"#153657"}}><td><button onClick={()=>pick(j)}>{monthLabels[j]}</button></td>{["free","interest","pay","left","balance"].map(k=><td key={k}>{fmt(r[k])}</td>)}<td>{r.alert}</td></tr>)}</tbody></table></div>
+ <p>Estimated clearance · {clearance<0?"Beyond 2027":monthLabels[clearance]+" 2027"} · December debt <b>{fmt(rows[11].balance)}</b> · Total payments {fmt(rows.reduce((a,r)=>a+r.pay,0))} · Interest {fmt(rows.reduce((a,r)=>a+r.interest,0))}</p>
+ <details><summary>Transfer estimated payments and charges to Budgeting</summary><p>Only these monthly totals will be shared with finance users after you paste and save in Budgeting. Verify the opening balance matches.</p>
+ <textarea readOnly onFocus={e=>e.target.select()} style={{width:"100%"}} value={JSON.stringify({edge27:p.opening,months:rows.map((r,j)=>[r.pay,(r.interest+Math.round(+p.rows[j].fees*100))])})}/></details></>}
+ </fieldset>
+ <hr/><h3>Direct owner payments · Business Edge</h3>
+ <p>Ledger 2200 · {doc.ledger==null?"Refresh needed":money(doc.ledger)}. Bank reviews remain dated snapshots. Journal entries are visible to finance users.</p>
+ <details><summary>Record a cleared personal payment</summary>
+ <p>Only for an actual, unrecorded, non-reimbursable payment directly to the card. No business cash movement. Record bank charges separately. Use the bank transaction reference without personal account details.</p>
+ <fieldset disabled={busy||doc.ledger==null}><div style={grid}>{["day","amount","ref"].map((k,j)=><label key={k}>{["Posted date","Amount JMD","Bank reference"][j]}<input type={j===0?"date":"text"} value={receipt[k]} onChange={e=>R({...receipt,[k]:e.target.value,confirm:false})}/></label>)}</div>
+ <label><input type="checkbox" checked={receipt.confirm} onChange={e=>R({...receipt,confirm:e.target.checked})}/> I reconciled account 2200, checked for duplicates and confirmed this direct salary payment cleared. No reimbursement is due.</label>
+ <p><button style={button} disabled={!receipt.confirm} onClick={()=>submit(true)}>Post debit 2200 / credit 3010</button></p></fieldset></details>
+ <p role="status"><b>{msg}</b></p>
+ {doc.receipts.map(r=><p key={r.journal}>{r.day} · {money(+r.amount)} · {r.ref} · {r.journal}</p>)}
+ </section>
+}
