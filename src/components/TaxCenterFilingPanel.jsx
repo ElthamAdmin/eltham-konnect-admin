@@ -210,6 +210,8 @@ function TaxCenterFilingPanel({
       <h2 style={{ marginTop: 0 }}>
         Filing controls
       </h2>
+      {entityCode === "EK-SP-2026" && periodKey >= "2027-01" &&
+        <AnnualCoverage key={periodKey} year={periodKey.slice(0,4)} />}
 
       <p>
         These actions record filings completed outside
@@ -1134,3 +1136,100 @@ const previewStyle = {
 };
 
 export default TaxCenterFilingPanel;
+const rulesPath = "/api/tax-center/income-tax/rules";
+const sourcePage = "https://taxsummaries.pwc.com/jamaica/individual/taxes-on-personal-income";
+const annualTemplate = {
+  ruleCode: "JM-INDIVIDUAL-INCOME-TAX-2027",
+  name: "Jamaica resident individual 2027",
+  countryCode: "JM", currency: "JMD", incomeTaxType: "Individual Income Tax",
+  applicableEntityTypes: ["Sole Proprietorship"],
+  effectiveFrom: "2027-01-01", effectiveTo: "2027-12-31",
+  filingFrequency: "Annual", calculationMethod: "Progressive",
+  annualThreshold: 1978212,
+  rateBands: [
+    {lowerBound: 0, upperBound: 4021788, rate: 0.25},
+    {lowerBound: 4021788, upperBound: null, rate: 0.30}
+  ],
+  calculationSettings: {allowBusinessExpenses:true, includeOtherIncome:true,
+    allowCapitalAllowances:true, allowLossCarryForward:false},
+  sourceName: "PwC Worldwide Tax Summaries Jamaica",
+  sourceUrl: sourcePage,
+  notes: "Resident individual. Bands apply after the annual allowance. Business estimates alone exclude employment and are incomplete for mixed income."
+};
+
+function matchesAnnualTemplate(rule) {
+  return ["ruleCode","countryCode","currency","incomeTaxType","filingFrequency",
+    "calculationMethod","annualThreshold","sourceName","sourceUrl"].every(k=>rule[k]===annualTemplate[k])
+    && ["effectiveFrom","effectiveTo"].every(k=>rule[k]?.slice(0,10)===annualTemplate[k])
+    && rule.applicableEntityTypes?.length===1 && rule.applicableEntityTypes[0]==="Sole Proprietorship"
+    && !!rule.sourceVerifiedAt && rule.rateBands?.length===2
+    && annualTemplate.rateBands.every((band,i)=>Object.keys(band).every(k=>rule.rateBands[i][k]===band[k]))
+    && Object.entries(annualTemplate.calculationSettings).every(([k,v])=>rule.calculationSettings?.[k]===v);
+}
+
+function AnnualCoverage({year}) {
+  const [rows,setRows]=useState(null);
+  const [problem,setProblem]=useState("");
+  const [working,setWorking]=useState(false);
+  const [revision,reload]=useState(0);
+  const code="JM-INDIVIDUAL-INCOME-TAX-"+year;
+  useEffect(()=>{
+    let active=true;
+    api.get(rulesPath).then(({data})=>{
+      if(!Array.isArray(data.data)) throw Error();
+      if(active) setRows(data.data);
+    }).catch(()=>{if(active) setProblem("Unable to check rule coverage. Refresh with Tax Center access.")});
+    return ()=>{active=false};
+  },[revision]);
+  const rule=rows?.find(r=>r.ruleCode===code);
+  const overlapping=rows?.find(r=>r.ruleCode!==code && r.status==="Active" &&
+    r.incomeTaxType==="Individual Income Tax" && r.countryCode==="JM" &&
+    r.applicableEntityTypes?.includes("Sole Proprietorship") &&
+    r.effectiveFrom?.slice(0,10)<=year+"-12-31" && (!r.effectiveTo||r.effectiveTo.slice(0,10)>=year+"-01-01"));
+  const matches=year==="2027" && rule && matchesAnnualTemplate(rule);
+  const ok=matches && rule.status==="Active" && !overlapping;
+  const canAct=rows && year==="2027" && !overlapping && (!rule || (matches && rule.status==="Draft"));
+  async function review(){
+    if(!canAct || working || !window.confirm(rule ?
+      "Activate the reviewed 2027 rule for matching sole proprietorships? This changes future calculations." :
+      "Have you verified the linked source, dates, threshold and rates? OK records your review and creates a draft.")) return;
+    setWorking(true);
+    setProblem("");
+    try{
+      if(rule) await api.post(rulesPath+"/"+code+"/activate",{});
+      else await api.post(rulesPath,{...annualTemplate,sourceVerifiedAt:new Date().toISOString()});
+    }catch(e){setProblem(e.response?.data?.message || "Request failed. Check admin access and refresh.")}
+    finally{setRows(null); reload(x=>x+1); setWorking(false)}
+  }
+  return <section style={{padding:16,background:"#f3f8fc",borderLeft:"4px solid "+(ok?"#087868":"#bb7615"),marginBottom:14}}>
+    <strong>{year} · Sole trader income tax</strong>
+    <p>{code} · {rows ? (rule?.status || "Missing") : "Checking coverage…"}</p>
+    {rule && <p>Saved dates {rule.effectiveFrom?.slice(0,10)} to {rule.effectiveTo?.slice(0,10)||"open-ended"} · Threshold {money(rule.annualThreshold)}</p>}
+    {overlapping && <p role="alert">Review overlapping rule {overlapping.ruleCode} before proceeding.</p>}
+    {year==="2027" && <p>2027 reference · January 1 to December 31 · JMD 1,978,212 allowance · 25% above the allowance through JMD 6 million, then 30% on the excess. <a href={sourcePage} target="_blank" rel="noreferrer">Review source</a></p>}
+    {rows && <p>{ok?"Annual rule matches the reference. Run Preview estimate to check the business.":canAct?"Administrator review required. Activation is separate from draft creation.":"Review the dates, source and rule settings. Coverage is unconfirmed."}</p>}
+    {canAct && <button type="button" disabled={working} onClick={review}>{rule?"Activate reviewed 2027 rule":"Create 2027 draft"}</button>}
+    {problem && <p role="alert">{problem}</p>}
+    <p>Business figures only. For mixed income, review employment, PAYE and the single annual allowance before any filing. Keep personal details out of shared records.</p>
+    {ok && <PersonalWorksheet/>}
+  </section>
+}
+
+function PersonalWorksheet(){
+  const [values,setValues]=useState({});
+  const labels=["Adjusted employment income before threshold","Adjusted business profit before threshold","PAYE withheld","March payment","June payment","September payment","December payment"];
+  const ready=labels.every((_,i)=>values[i]?.trim() && /^\d+(\.\d{1,2})?$/.test(values[i]) && Number(values[i])<=1e10);
+  const cents=labels.map((_,i)=>Math.round(Number(values[i])*100));
+  const total=cents[0]+cents[1];
+  const tax=Math.round(Math.max(0,Math.min(total,600000000)-197821200)*.25+Math.max(0,total-600000000)*.30);
+  const balance=tax-cents.slice(2).reduce((a,b)=>a+b,0);
+  return <details onToggle={event=>{if(!event.currentTarget.open)setValues({})}}>
+    <summary>Personal estimate and quarterly payment check · temporary</summary>
+    <p>Visible on this screen. Closing clears the figures. No entries are sent or saved. Use annual JMD amounts after eligible adjustments. Enter confirmed zeros. Excludes losses, other credits and statutory contributions.</p>
+    <div style={grid}>{labels.map((label,i)=><label key={label}>{label}
+      <input style={{width:"100%",padding:8}} type="text" inputMode="decimal" autoComplete="off" value={values[i]||""} onChange={event=>setValues({...values,[i]:event.target.value})}/>
+    </label>)}</div>
+    <p>{ready?"Estimated income tax "+money(tax/100)+" · "+(balance<0?"Possible excess payments ":"Remaining ")+money(Math.abs(balance)/100):"Complete each amount without commas for a planning estimate."}</p>
+    <p>S04 review · Check P24, business adjustments and payment receipts. S04A review · Prepare next year’s forecast separately and confirm deadlines with TAJ.</p>
+  </details>
+}
