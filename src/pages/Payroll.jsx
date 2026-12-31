@@ -6,15 +6,28 @@ import PayrollEmployerOwnership from "../components/PayrollEmployerOwnership";
 import { useAuth } from "../context/AuthContext";
 
 
+const blankBasis = {grossPay:"", compensationType:"", basisNumber:"", basisDate:"", basisIssue:""};
+async function loadPayBasis(employeeId,payPeriod) {
+  try {
+    const response=await api.post("/api/payroll/preview",{employeeId,payPeriod,payFrequency:"Monthly",rateOnly:true});
+    const d=response.data?.data;
+    if(!d?.rateOnly || d.employeeId!==employeeId || d.payPeriod!==payPeriod || !d.number || !(d.amount>0))
+      throw Error("Unable to verify compensation. Check the payroll backend version.");
+    return {grossPay:d.amount, compensationType:d.type, basisNumber:d.number, basisDate:d.asOf,basisIssue:""};
+  } catch(e) {
+    return {...blankBasis,basisIssue:e.response?.data?.message || e.message};
+  }
+}
+
 const EMPTY_FORM = {
   bonusLines: [],
   employeeId: "",
   employeeName: "",
   role: "",
   payPeriod: "",
-  grossPay: "",
+
   status: "Pending",
-  compensationType: "Salary",
+  ...blankBasis,
   statutoryTreatment: "Standard",
   targetNetPay: "",
   exemptionReason: "",
@@ -232,6 +245,17 @@ const [ytdLoading, setYtdLoading] = useState(false);
 
   const [previewIssue,setPreviewIssue] = useState("");
   const [verifiedForm,setVerifiedForm] = useState(null);
+  useEffect(()=>{
+    const {employeeId,payPeriod}=form;
+    if(!employeeId || !payPeriod) return;
+    let active=true;
+    loadPayBasis(employeeId,payPeriod).then(basis=>{
+      if(active) setForm(old=>old.employeeId===employeeId && old.payPeriod===payPeriod ?
+        {...old,...basis}:old);
+    });
+    return ()=>{active=false};
+  },[form.employeeId,form.payPeriod]);
+
   const editBonuses = bonusLines => setForm(old => ({...old,bonusLines}));
   const bonusCategories = ["Christmas", "Performance", "Attendance", "Punctuality", "Customer service", "Productivity", "Sales target", "Team achievement", "Long service", "Other"];
       useEffect(() => {
@@ -260,6 +284,7 @@ const [ytdLoading, setYtdLoading] = useState(false);
           "/api/payroll/preview",
           {
             employeeId: form.employeeId,
+            allowEstimate:true, basisNumber:form.basisNumber,
             grossPay,
             bonusLines: form.bonusLines,
             pensionEmployee: Number(
@@ -823,20 +848,20 @@ const exportPayrollRegisterCsv = () => {
         employeeName: employee?.fullName || "",
         role: employee?.jobTitle || "",
         bonusLines: [], targetNetPay: "",
-        grossPay: employee?.payRate || "",
+        ...blankBasis, pensionEmployee:"", paidFromAccountNumber:"", statutoryTreatment:"Standard",
       }));
       return;
     }
 
     setForm((previous) => ({
       ...previous,
-      ...(name==="payPeriod" ? {bonusLines:[],targetNetPay:""} : {}),
+      ...(name==="payPeriod" ? {...blankBasis,bonusLines:[],targetNetPay:""} : {}),
       [name]: type === "checkbox" ? checked : value,
     }));
   };
 
   const savePayroll = async () => {
-    if (form !== verifiedForm || previewLoading) return;
+    if (preview.estimateOnly || form !== verifiedForm || previewLoading) return;
     if (
       !form.employeeId ||
       !form.employeeName ||
@@ -856,7 +881,7 @@ const exportPayrollRegisterCsv = () => {
       setError("");
 
                   const payload = {
-        cashRevision:preview.cashRecorded?.revision,
+        cashRevision:preview.cashRecorded?.revision, basisNumber:form.basisNumber,
         employeeId: form.employeeId,
         employeeName: form.employeeName,
         role: form.role,
@@ -1530,11 +1555,12 @@ const exportPayrollRegisterCsv = () => {
 
                     <Field label="Compensation Type">
             <select
-              name="compensationType"
+              name="compensationType" disabled
               value={form.compensationType}
               onChange={handleChange}
               style={inputStyle}
             >
+              <option value="">From compensation history</option>
               <option value="Salary">Salary</option>
               <option value="Wage">Wage</option>
               <option value="Stipend">Stipend</option>
@@ -1574,7 +1600,7 @@ const exportPayrollRegisterCsv = () => {
               type="number"
               min="0"
               step="0.01"
-              name="grossPay"
+              name="grossPay" readOnly
               value={form.grossPay}
               onChange={handleChange}
               style={inputStyle}
@@ -1589,9 +1615,9 @@ const exportPayrollRegisterCsv = () => {
                 min="0"
                 step="0.01"
                 name="targetNetPay"
-                value={form.targetNetPay}
+                value={form.targetNetPay} placeholder={String(form.grossPay||"")}
                 onChange={handleChange}
-                placeholder="Example: 15000"
+
                 style={inputStyle}
               />
             </Field>
@@ -1826,12 +1852,18 @@ const exportPayrollRegisterCsv = () => {
           Payroll Preview
         </h3>
 
-        {previewIssue ? <p role="alert">{previewIssue}</p> : previewLoading || verifiedForm!==form ? (
+        {form.basisNumber && <p>Base pay · {formatCurrency(form.grossPay)} · {form.basisNumber} · as of {form.basisDate}</p>}
+        {form.basisIssue ? <p role="alert">{form.basisIssue}</p> : previewIssue ? <p role="alert">{previewIssue}</p> : previewLoading || verifiedForm!==form ? (
           <div style={noticeStyle}>
-            {previewLoading ? "Calculating payroll…" : "Select employee, period and base pay to preview."}
+            {previewLoading ? "Calculating payroll…" : "Select an employee and month to load the effective base pay."}
           </div>
         ) : (
           <>
+            {preview.estimateOnly && <div role="status" style={{...noticeStyle,background:"#fff3d7",color:"#754800"}}>
+              <strong>Estimate only · attendance pending</strong>
+              <p>Based on full base pay. Leave, minimum wage and advance recoveries are pending. Saving is disabled.</p>
+              Reload the month after attendance is Payroll Ready or Locked. Review the updated calculation before saving.
+            </div>}
             {preview.cashRecorded && <p style={noticeStyle}>Already handed over on {preview.cashRecorded.day} · {formatCurrency(preview.cashRecorded.amount)}. Post once after approval. No cash is due.</p>}
             {preview.bonusTotal > 0 && <Metric label="Bonuses included in gross pay" value={formatCurrency(preview.bonusTotal)}/>}
                         <Metric
@@ -1893,12 +1925,12 @@ const exportPayrollRegisterCsv = () => {
 
               <Metric
                 label="Employee Advance Recovery"
-                value={formatCurrency(preview.advanceRecovery)}
+                value={preview.estimateOnly?"Pending":formatCurrency(preview.advanceRecovery)}
                 color="#dc2626"
               />
 
               <Metric
-                label="Final Take-Home Pay"
+                label={preview.estimateOnly?"Estimated net before advances":"Final Take-Home Pay"}
                 value={formatCurrency(preview.netPay)}
                 color="#16a34a"
               />
@@ -1974,12 +2006,12 @@ const exportPayrollRegisterCsv = () => {
         <button
           type="button"
           onClick={savePayroll}
-                    disabled={saving || previewLoading || verifiedForm!==form}
+                    disabled={saving || preview.estimateOnly || previewLoading || verifiedForm!==form}
           style={{
             ...primaryButtonStyle,
-                        opacity: saving || previewLoading || verifiedForm!==form ? 0.65 : 1,
+                        opacity: saving || preview.estimateOnly || previewLoading || verifiedForm!==form ? 0.65 : 1,
             cursor:
-              saving || previewLoading || verifiedForm!==form ? "not-allowed" : "pointer",
+              saving || preview.estimateOnly || previewLoading || verifiedForm!==form ? "not-allowed" : "pointer",
           }}
         >
           {saving ? "Saving Payroll…" : "Save Payroll Record"}
@@ -2875,13 +2907,7 @@ function BatchPayrollPanel({
             role:
               employee.jobTitle,
             selected: false,
-            grossPay:
-              employee.payRate || "",
-            compensationType:
-              employee.payType ===
-              "Weekly Wage"
-                ? "Wage"
-                : "Salary",
+            ...blankBasis,
             statutoryTreatment:
               "Standard",
             targetNetPay: "",
@@ -2893,6 +2919,26 @@ function BatchPayrollPanel({
         })
     );
   }, [employees]);
+
+  const batchIds=JSON.stringify(rows.map(row=>row.employeeId));
+  useEffect(()=>{
+    if(!open || !payPeriod) return;
+    let active=true;
+    setBatchPreview(null);
+    setPreparedRecords([]);
+    setRows(previous=>previous.map(row=>({...row,...blankBasis,selected:false,targetNetPay:"",pensionEmployee:"",statutoryTreatment:"Standard"})));
+    async function refreshRates(){
+      const ids=JSON.parse(batchIds);
+      for(let i=0;active && i<ids.length;i+=4){
+        await Promise.all(ids.slice(i,i+4).map(async id=>{
+          const basis=await loadPayBasis(id,payPeriod);
+          if(active)setRows(previous=>previous.map(row=>row.employeeId===id?{...row,...basis}:row));
+        }));
+      }
+    }
+    refreshRates();
+    return ()=>{active=false};
+  },[open,payPeriod,batchIds]);
 
   const activeAccounts = (
     accounts || []
@@ -2934,7 +2980,7 @@ function BatchPayrollPanel({
     setRows((currentRows) =>
       currentRows.map((row) => ({
         ...row,
-        selected: checked,
+        selected: checked && !!row.basisNumber,
       }))
     );
 
@@ -3003,6 +3049,7 @@ function BatchPayrollPanel({
                 row.employeeName,
               role:
                 row.role,
+              basisNumber:row.basisNumber,
               grossPay: Number(
                 row.grossPay || 0
               ),
@@ -3085,6 +3132,7 @@ function BatchPayrollPanel({
         "/api/payroll/batch/preview",
         {
           defaults: {
+            allowEstimate:true,
             payPeriod,
             payFrequency:
               "Monthly",
@@ -3293,7 +3341,10 @@ function BatchPayrollPanel({
             marginTop: "18px",
           }}
         >
+          <fieldset disabled={previewing || creating} style={{border:0,padding:0,minWidth:0}}>
           <div style={noticeStyle}>
+            Rates come from Compensation History on the pay date. Estimates without ready attendance
+            exclude leave, advance recoveries and minimum-wage checks. Only ready rows enter totals and creation.
             Batch preview checks
             statutory deductions,
             employer contributions,
@@ -3455,6 +3506,7 @@ function BatchPayrollPanel({
                       >
                         <input
                           type="checkbox"
+                          disabled={!row.basisNumber}
                           checked={
                             row.selected
                           }
@@ -3506,6 +3558,7 @@ function BatchPayrollPanel({
                           type="number"
                           min="0"
                           step="0.01"
+                          readOnly
                           value={
                             row.grossPay
                           }
@@ -3524,7 +3577,7 @@ function BatchPayrollPanel({
                             minWidth:
                               "115px",
                           }}
-                        />
+                        /><small style={{display:"block"}}>{row.basisIssue || (row.basisNumber ? row.basisNumber+" · "+row.basisDate : payPeriod?"Loading rate…":"Choose month")}</small>
                       </td>
 
                       <td
@@ -3533,6 +3586,7 @@ function BatchPayrollPanel({
                         }
                       >
                         <select
+                          disabled
                           value={
                             row.compensationType
                           }
@@ -3552,7 +3606,7 @@ function BatchPayrollPanel({
                               "125px",
                           }}
                         >
-                          <option value="Salary">
+                          <option value="">Awaiting rate</option><option value="Salary">
                             Salary
                           </option>
                           <option value="Wage">
@@ -3754,6 +3808,7 @@ function BatchPayrollPanel({
             )}
           </div>
 
+          </fieldset>
           {batchPreview?.summary && (
             <div
               style={{
@@ -3783,7 +3838,7 @@ function BatchPayrollPanel({
               />
 
               <Metric
-                label="Failed"
+                label="Excluded / estimate only"
                 value={
                   batchPreview
                     .summary
@@ -3934,7 +3989,7 @@ function BatchPayrollPanel({
                               cellStyle
                             }
                           >
-                            {result.success
+                            {(result.success || payroll.estimateOnly)
                               ? formatCurrency(
                                   payroll.grossPay
                                 )
@@ -3946,7 +4001,7 @@ function BatchPayrollPanel({
                               cellStyle
                             }
                           >
-                            {result.success
+                            {(result.success || payroll.estimateOnly)
                               ? formatCurrency(
                                   payroll.totalDeductions
                                 )
@@ -3970,7 +4025,7 @@ function BatchPayrollPanel({
                               cellStyle
                             }
                           >
-                            {result.success
+                            {(result.success || payroll.estimateOnly)
                               ? formatCurrency(
                                   payroll.netPay
                                 )
