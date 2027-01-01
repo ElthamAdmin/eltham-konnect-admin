@@ -1,5 +1,5 @@
 import { Routes, Route, Link, Navigate, useLocation } from "react-router-dom";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import api from "./api";
 import "./adminTheme.css";
 import { useAuth } from "./context/AuthContext";
@@ -62,10 +62,46 @@ import IntegrationLogs from "./pages/IntegrationLogs";
 import FreightPartners from "./pages/FreightPartners";
 import UnmatchedPackages from "./pages/UnmatchedPackages";
 
+function PracticeWork({clock,reload,busy}) {
+  const [mins,setMins]=useState("");
+  const [reason,setReason]=useState("");
+  const [pending,setPending]=useState(false);
+  const [notice,setNotice]=useState("");
+  const submit=async()=>{
+    if(pending || busy)return;
+    setPending(true);
+    let saved=false;
+    try {
+      await api.post("/api/auth/practice-work",{minutes:Number(mins),reason,
+        day:clock.day,reportCount:clock.reportCount});
+      saved=true;
+      await reload();
+      setNotice("Work reported for HR review.");setMins("");setReason("");
+    } catch(e) {
+      setNotice(saved?"Saved. Refresh before making more changes.":e.response?.data?.message || "Check the report with HR before retrying.");
+    } finally {setPending(false);}
+  };
+  const field={width:"100%",boxSizing:"border-box",margin:"5px 0",padding:7,borderRadius:5,border:"1px solid #d0b983",color:"#233d5a",background:"#fff"};
+  return <details style={{marginTop:7}}>
+    <summary style={{cursor:"pointer",textDecoration:"underline"}}>Report actual work</summary>
+    <div style={{margin:"8px 0",fontWeight:400}}>Include any required testing. Enter your total for {clock.day} after unpaid breaks. A correction replaces the earlier total for review.</div>
+    {clock.reportCount>0 && <div>Last report · {clock.latestMinutes} min</div>}
+    <label>Actual minutes<input style={field} type="number" min="1" step="1" max="1440" value={mins} onChange={e=>setMins(e.target.value)}/></label>
+    <label>Times and tasks<textarea style={field} maxLength={500} rows={2} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <button type="button" style={{...field,fontWeight:700,cursor:"pointer"}}
+      disabled={pending || busy || !Number.isInteger(Number(mins)) || Number(mins)<1 || Number(mins)>1440 || reason.trim().length<8}
+      onClick={submit}>{pending?"Saving…":"Send total for HR review"}</button>
+    {notice && <div role="status">{notice}</div>}
+  </details>;
+}
+
 function AppShell() {
   const { user, logout, refreshMyDuty } = useAuth();
   const location = useLocation();
   const [attendance, setAttendance] = useState(null);
+  const [clock, setClock] = useState(null);
+  const [savingClock, setSavingClock] = useState(false);
+  const clockRequest = useRef(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
     const [headerSearch, setHeaderSearch] = useState("");
@@ -477,29 +513,6 @@ const navItems = [
     { label: "More", path: "__more" },
   ];
 
-  const navItemStyle = (active) => ({
-  color: "white",
-  textDecoration: "none",
-  padding: "13px 20px",
-  display: "flex",
-  alignItems: "center",
-  gap: "10px",
-  borderBottom: "1px solid rgba(255,255,255,0.08)",
-  fontWeight: "bold",
-  opacity: active ? 1 : 0.92,
-  backgroundColor: active ? "rgba(255,255,255,0.13)" : "transparent",
-});
-
-const subNavItemStyle = (active) => ({
-  color: "white",
-  textDecoration: "none",
-  padding: "10px 20px 10px 42px",
-  display: "block",
-  fontSize: "14px",
-  opacity: active ? 1 : 0.85,
-  backgroundColor: active ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.14)",
-});
-
   const dutyBadge = (status) => {
     const color =
       status === "On Duty"
@@ -525,39 +538,63 @@ const subNavItemStyle = (active) => ({
     );
   };
 
-  const doAction = async (type) => {
-    try {
-      if (type === "clock-in") await api.post("/api/auth/clock-in");
-      if (type === "lunch-out") await api.post("/api/auth/lunch-out");
-      if (type === "lunch-in") await api.post("/api/auth/lunch-in");
-      if (type === "clock-out") await api.post("/api/auth/clock-out");
-
-      const data = await refreshMyDuty();
-      setAttendance(data?.attendance || null);
-      alert("Saved.");
-    } catch (err) {
-      console.error(err);
-      alert(err?.response?.data?.message || "Action failed.");
-    }
+  const practiceClock = clock?.mode === "Practice";
+  const loadClock = async (alive = () => true) => {
+    const id = ++clockRequest.current;
+    const {data} = await api.get("/api/auth/me/attendance-today");
+    const next = data?.data;
+    if (!alive() || id !== clockRequest.current) return;
+    if (!["Practice","Live"].includes(next?.clock?.mode)) throw new Error("Attendance mode unavailable.");
+    setAttendance(next.attendance || null);
+    setClock({...next.clock,owner:user?.userId});
   };
-
   useEffect(() => {
-    (async () => {
-      try {
-        const data = await refreshMyDuty();
-        setAttendance(data?.attendance || null);
-      } catch (error) {
-        console.error("Error refreshing duty:", error);
-      }
-    })();
-  }, [refreshMyDuty]);
-
-  const dutyStatus = attendance?.sessionStatus || user?.dutyStatus || "Off Duty";
-
+    let alive = true;
+    const refresh = () => {
+      setClock(null);
+      loadClock(()=>alive).catch(()=>{if(alive)setClock({mode:"Unavailable"});});
+    };
+    refresh();
+    window.addEventListener("ek-clock-changed",refresh);
+    return () => {
+      alive=false;
+      window.removeEventListener("ek-clock-changed",refresh);
+    };
+    // Trigger only on a change of user or clock settings, not on every presence ping.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.userId]);
+  const readyClock = clock?.owner === user?.userId && ["Live","Practice"].includes(clock?.mode) && !savingClock;
+  const dutyStatus = !readyClock ? (savingClock?"Saving…":clock?"Reload clock":"Checking…") :
+    practiceClock ? clock.sessionStatus : attendance?.sessionStatus || user?.dutyStatus || "Off Duty";
   const canClockIn = dutyStatus === "Off Duty" || dutyStatus === "Completed";
   const canLunchOut = dutyStatus === "On Duty";
   const canLunchIn = dutyStatus === "At Lunch";
   const canClockOut = dutyStatus === "On Duty" || dutyStatus === "At Lunch";
+  const clockLabel = practiceClock ? "Practice · " : "";
+  const clockNotice = practiceClock ? (
+    <div role="status" style={{borderRadius:8,background:"#fff0c7",color:"#674005",padding:9,fontWeight:700,fontSize:13,lineHeight:1.4,marginBottom:6}}>
+      Practice only · Simulated punches stay outside payroll.
+      {clock.liveFrom ? " Live from "+clock.liveFrom+"." : ""}
+      <PracticeWork key={clock.owner+clock.day} clock={clock} reload={loadClock} busy={savingClock} />
+    </div>
+  ) : clock?.mode==="Unavailable" ? <button type="button" style={headerButtonStyle}
+    onClick={()=>window.dispatchEvent(new Event("ek-clock-changed"))}>Retry clock</button> : null;
+  const doAction = async type => {
+    if (!readyClock) return;
+    setSavingClock(true);
+    let saved=false;
+    try {
+      const path=practiceClock?"/api/auth/practice/":"/api/auth/";
+      await api.post(path+type,{day:clock.day,revision:clock.revision});
+      saved=true;
+      if (!practiceClock) await refreshMyDuty();
+      await loadClock();
+      alert(practiceClock?"Practice recorded. Live attendance is unchanged.":"Saved.");
+    } catch(err) {
+      setClock({mode:"Unavailable"});
+      alert(saved?"Saved. Reload to see the updated clock.":err?.response?.data?.message || "Could not confirm. Reload your clock before trying again.");
+    } finally {setSavingClock(false);}
+  };
 
   const renderRoutes = () => (
     <Routes>
@@ -693,6 +730,7 @@ const subNavItemStyle = (active) => ({
             </div>
           </div>
 
+          {clockNotice}
           <div
             style={{
               marginTop: "14px",
@@ -724,7 +762,7 @@ const subNavItemStyle = (active) => ({
               gap: "12px",
             }}
           >
-            {dutyBadge(dutyStatus)}
+            {dutyBadge(clockLabel+dutyStatus)}
             {renderThemeToggle()}
           </div>
         </div>
@@ -1045,7 +1083,7 @@ const subNavItemStyle = (active) => ({
                 }}
               >
                 <NavigationIcon name="HR & Payroll" />
-                Attendance
+                {practiceClock ? "Practice clock" : "Attendance"}
                 <span aria-hidden="true">⌄</span>
               </summary>
 
@@ -1054,7 +1092,10 @@ const subNavItemStyle = (active) => ({
                   position: "absolute",
                   right: 0,
                   top: "calc(100% + 10px)",
-                  width: "270px",
+                  width: practiceClock ? "310px" : "270px",
+                  maxHeight: "calc(100vh - 150px)",
+                  overflowY:"auto",
+                  zIndex:30,
                   padding: "16px",
                   backgroundColor: "white",
                   border: "1px solid #dce4f0",
@@ -1062,7 +1103,8 @@ const subNavItemStyle = (active) => ({
                   boxShadow: "0 10px 30px #17345b22",
                 }}
               >
-                {dutyBadge(dutyStatus)}
+                {clockNotice}
+                {dutyBadge(clockLabel+dutyStatus)}
 
                 <div
                   style={{

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import AttendancePractice from "./AttendancePractice";
+import { useAuth } from "../context/AuthContext";
+import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
 
 const BLUE = "#0B3D91";
@@ -8,7 +10,7 @@ const MUTED = "#64748b";
 const minutesToHours = (value) =>
   `${(Number(value || 0) / 60).toFixed(2)} hrs`;
 
-const todayYmd = () => new Date().toISOString().slice(0, 10);
+const todayYmd = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"America/Jamaica"}).format(new Date());
 
 const monthRange = (periodKey) => {
   const [year, month] = String(periodKey || "").split("-").map(Number);
@@ -34,7 +36,9 @@ function AttendancePeriodsPanel({
   selfService = false,
 }) {
   const [employeeId, setEmployeeId] = useState(employees[0]?.employeeId || "");
-  const [periodKey, setPeriodKey] = useState(new Date().toISOString().slice(0, 7));
+  const [periodKey, setPeriodKey] = useState(todayYmd().slice(0,7));
+  const {user} = useAuth();
+  const loadId = useRef(0);
   const [periods, setPeriods] = useState([]);
   const [selectedNumber, setSelectedNumber] = useState("");
   const [loading, setLoading] = useState(false);
@@ -58,11 +62,15 @@ function AttendancePeriodsPanel({
   }, [employees, employeeId]);
 
   const selectedPeriod = useMemo(
-    () => periods.find((item) => item.periodNumber === selectedNumber) || periods[0] || null,
-    [periods, selectedNumber]
+    () => {
+      const matching = periods.filter(p=>p.periodKey===periodKey && (selfService || p.employeeId===employeeId));
+      return matching.find(item=>item.periodNumber===selectedNumber) || matching[0] || null;
+    },
+    [periods, selectedNumber,periodKey,employeeId,selfService]
   );
 
   const loadPeriods = async () => {
+    const ticket=++loadId.current;
         if (
       (!selfService && !employeeId) ||
       !periodKey
@@ -77,6 +85,7 @@ function AttendancePeriodsPanel({
           ? { periodKey }
           : { employeeId, periodKey },
       });
+      if(ticket!==loadId.current) return;
       const rows = response.data.data || [];
       setPeriods(rows);
       setSelectedNumber((current) =>
@@ -85,9 +94,9 @@ function AttendancePeriodsPanel({
           : rows[0]?.periodNumber || ""
       );
     } catch (requestError) {
-      setError(requestError?.response?.data?.message || "Could not load attendance periods.");
+      if(ticket===loadId.current) {setPeriods([]);setError(requestError?.response?.data?.message || "Could not load attendance periods.");}
     } finally {
-      setLoading(false);
+      if(ticket===loadId.current) setLoading(false);
     }
   };
 
@@ -132,7 +141,6 @@ function AttendancePeriodsPanel({
   const refreshDraft = () => runAction(
     () => api.post(`/api/hr/attendance-periods/${selectedPeriod.periodNumber}/refresh`, {
       lateGraceMinutes: selectedPeriod.scheduleSnapshot?.lateGraceMinutes ?? 5,
-      publicHolidays: [],
       notes: "Draft refreshed from current attendance logs, schedule and approved leave.",
     }),
     "Attendance draft refreshed."
@@ -309,7 +317,13 @@ function AttendancePeriodsPanel({
 
       {error ? <div style={errorBox}>{error}</div> : null}
 
-      {!loading && periods.length === 0 ? (
+      {!selfService && user?.role==="Admin" && employeeId && periodKey && !error ? (
+        <AttendancePractice key={employeeId+"/"+periodKey+"/"+(selectedPeriod?.periodNumber || "")}
+          employeeId={employeeId} period={selectedPeriod} reload={loadPeriods}
+          onSettingsChange={()=>window.dispatchEvent(new Event("ek-clock-changed"))}/>
+      ) : null}
+
+      {!loading && !error && periods.length === 0 ? (
         <section style={{ ...card, textAlign: "center" }}>
           <h3 style={{ color: BLUE, marginTop: 0 }}>No attendance period exists for this scope.</h3>
                     <p style={{ color: MUTED }}>
@@ -334,7 +348,7 @@ function AttendancePeriodsPanel({
         <>
           <section style={metricGrid}>
             <Metric label="Scheduled" value={minutesToHours(totals.scheduledMinutes)} colour={BLUE} />
-            <Metric label="Actual source time" value={minutesToHours(totals.sourceWorkedMinutes)} colour="#334155" />
+            <Metric label="Raw punch time" value={minutesToHours(totals.sourceWorkedMinutes)} colour="#334155" />
             <Metric label="Payable time" value={minutesToHours(totals.payableWorkedMinutes)} colour="#16a34a" />
             <Metric label="Late time" value={minutesToHours(totals.lateMinutes)} colour="#d97706" />
             <Metric label="Absence" value={minutesToHours(totals.absenceMinutes)} colour="#dc2626" />
@@ -371,7 +385,8 @@ function AttendancePeriodsPanel({
                   <button
                     type="button"
                     onClick={refreshDraft}
-                    disabled={actionLoading}
+                    title="Restore day reviews before refreshing the source."
+                    disabled={actionLoading || selectedPeriod.dailyEntries.some(d=>d.reviewKind)}
                     style={secondaryButton}
                   >
                     Refresh Attendance
@@ -479,7 +494,7 @@ function AttendancePeriodsPanel({
                       <td style={td}>{formatTime(entry.clockInTime)}</td><td style={td}>{formatTime(entry.clockOutTime)}</td>
                       <td style={td}>{minutesToHours(entry.sourceWorkedMinutes)}</td><td style={td}><strong>{minutesToHours(entry.payableWorkedMinutes)}</strong></td>
                       <td style={td}>{entry.lateMinutes || 0} min</td><td style={td}>{entry.absenceMinutes || 0} min</td>
-                      <td style={{ ...td, minWidth: "260px" }}>{entry.restDay ? "Rest day. " : ""}{entry.publicHoliday ? `${entry.publicHolidayName || "Public holiday"}. ` : ""}{entry.exceptionNotes || "—"}</td>
+                      <td style={{ ...td, minWidth: "260px" }}>{entry.restDay ? "Rest day. " : ""}{entry.publicHoliday ? `${entry.publicHolidayName || "Public holiday"}. ` : ""}{entry.reviewKind && <strong>{entry.reviewKind} · </strong>}{entry.exceptionNotes || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
