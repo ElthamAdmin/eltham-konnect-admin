@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
 import { useAuth } from "../context/AuthContext";
+
+const openShift = a => a && !a.clockOutTime && ["At Lunch","On Duty"].includes(a.sessionStatus);
 
 export default function DutyMonitor() {
   const { user } = useAuth();
@@ -10,7 +12,12 @@ export default function DutyMonitor() {
   const [users, setUsers] = useState([]);
 
   const [historyAttendance, setHistoryAttendance] = useState([]);
-  const [historyUsers, setHistoryUsers] = useState([]);
+  const [working,setWorking] = useState(false);
+  const [onlyAutomatic,setOnlyAutomatic] = useState(false);
+  const historyRequest = useRef(0);
+  const dutyRequest = useRef(0);
+  const visibleHistory = historyAttendance.filter(row=>!onlyAutomatic || row.clockOutInfo?.automatic);
+  const mismatches = historyAttendance.filter(row=>row.clockOutInfo?.mismatch).length;
   const [summary, setSummary] = useState([]);
   const [historyRange, setHistoryRange] = useState({
     filter: "today",
@@ -20,9 +27,11 @@ export default function DutyMonitor() {
     branch: "",
   });
 
-  const fetchDuty = async () => {
+  const fetchDuty = useCallback(async () => {
+    const id=++dutyRequest.current;
     try {
       const res = await api.get("/api/auth/attendance-today");
+      if (id!==dutyRequest.current) return;
       setWorkDate(res.data?.data?.workDate || "");
       setAttendance(res.data?.data?.attendance || []);
       setUsers(res.data?.data?.users || []);
@@ -30,9 +39,13 @@ export default function DutyMonitor() {
       console.error(err);
       alert(err?.response?.data?.message || "Could not load duty monitor.");
     }
-  };
+  },[]);
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
+    const id=++historyRequest.current;
+    setHistoryAttendance([]);
+    setSummary([]);
+    if (historyRange.filter==="custom" && (!historyRange.startDate || !historyRange.endDate || historyRange.startDate > historyRange.endDate)) return;
     try {
       const params = {
         filter: historyRange.filter,
@@ -53,48 +66,40 @@ export default function DutyMonitor() {
 
       const res = await api.get("/api/auth/attendance-history", { params });
 
+      if (id!==historyRequest.current) return;
       setHistoryAttendance(res.data?.data?.attendance || []);
-      setHistoryUsers(res.data?.data?.users || []);
+
       setSummary(res.data?.data?.summary || []);
     } catch (err) {
       console.error(err);
       alert(err?.response?.data?.message || "Could not load attendance history.");
     }
-  };
+  },[historyRange]);
 
   useEffect(() => {
     fetchDuty();
     const interval = setInterval(fetchDuty, 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchDuty]);
 
   useEffect(() => {
     fetchHistory();
-  }, [historyRange]);
+  }, [fetchHistory]);
 
   const attendanceMap = useMemo(() => {
-    const map = {};
-    for (const row of attendance) map[row.userId] = row;
+    const map = Object.create(null);
+    // The server sorts newest first. Keep the newest open shift, otherwise the latest entry.
+    for (const row of attendance) {
+      const prev=map[row.userId];
+      if (!prev || (!openShift(prev) && openShift(row))) map[row.userId]=row;
+    }
     return map;
   }, [attendance]);
 
   const getLiveStatus = (u) => {
     const a = attendanceMap[u.userId];
-    return a?.sessionStatus || u?.dutyStatus || "Off Duty";
+    return a?.sessionStatus || (["Clocked In","At Lunch"].includes(u?.dutyStatus) ? "Off Duty" : u?.dutyStatus || "Off Duty");
   };
-
-  const isActiveDutyStatus = (status) => {
-  const normalizedStatus = String(status || "")
-    .trim()
-    .toLowerCase();
-
-  return [
-    "on duty",
-    "at lunch",
-    "clocked in",
-    "lunch out",
-  ].includes(normalizedStatus);
-};
 
   const badge = (status) => {
   const normalizedStatus = String(status || "")
@@ -139,7 +144,7 @@ export default function DutyMonitor() {
   const formatTime = (value) => {
     if (!value) return "";
     try {
-      return new Date(value).toLocaleTimeString();
+      return new Date(value).toLocaleTimeString("en-US",{timeZone:"America/Jamaica",hour:"numeric",minute:"2-digit",second:"2-digit"});
     } catch {
       return "";
     }
@@ -152,18 +157,25 @@ export default function DutyMonitor() {
     return `${hours}h ${mins}m`;
   };
 
-  const forceClockOut = async (staffUserId, staffName) => {
-    const ok = window.confirm(`Force clock out ${staffName}?`);
-    if (!ok) return;
-
+  const adminAction = async (u,shift,signOut) => {
+    const prompt = signOut
+      ? "Sign out "+u.fullName+" on all devices? Attendance and worked time will stay unchanged."
+      : "End the current shift for "+u.fullName+"? This records a clock-out and leaves their account signed in.";
+    if (working || !window.confirm(prompt)) return;
+    setWorking(true);
     try {
-      const res = await api.post(`/api/auth/force-clock-out/${staffUserId}`);
+      const path=signOut?"force-sign-out":"force-clock-out";
+      const body=signOut ? {lastLoginAt:u.lastLoginAt || null,securityVersion:u.securityVersion || 0}
+        : {day:workDate,attendanceNumber:shift.attendanceNumber};
+      const res=await api.post("/api/auth/"+path+"/"+encodeURIComponent(u.userId),body,{timeout:20000});
+      if (!signOut) window.dispatchEvent(new Event("ek-clock-changed"));
       alert(res.data.message);
-      await fetchDuty();
-      await fetchHistory();
     } catch (err) {
-      console.error(err);
-      alert(err?.response?.data?.message || "Could not force clock out staff.");
+      alert(err?.response?.data?.message || "Could not confirm the action. Check the current status before trying again.");
+    } finally {
+      setWorking(false);
+      fetchDuty();
+      if (!signOut) fetchHistory();
     }
   };
 
@@ -234,6 +246,10 @@ export default function DutyMonitor() {
       >
         <strong>Date:</strong> {workDate || "—"} &nbsp; | &nbsp;
         <strong>Auto refresh:</strong> every 15 seconds
+        <div style={{marginTop:6,fontSize:13,color:"#40516b"}}>
+          Times are shown in Jamaica time. Day shifts close automatically at 6 PM.
+          Force Clock Out ends the shift. Sign Out ends staff access on all devices and leaves the shift unchanged.
+        </div>
       </div>
 
       <div
@@ -270,7 +286,8 @@ export default function DutyMonitor() {
                 <th>Full Name</th>
                 <th>Role</th>
                 <th>Branch</th>
-                <th>Status</th>
+                <th>Account · last reported</th>
+                <th>Shift</th>
                 <th>Clock In</th>
                 <th>Lunch Out</th>
                 <th>Lunch In</th>
@@ -295,10 +312,8 @@ export default function DutyMonitor() {
                 users.map((u) => {
                   const a = attendanceMap[u.userId];
                   const s = getLiveStatus(u);
-                  const canForce =
-  isActiveDutyStatus(s) ||
-  isActiveDutyStatus(a?.sessionStatus) ||
-  isActiveDutyStatus(u?.dutyStatus);
+                  const canForce = user.role==="Admin" && openShift(a);
+                  const canSignOut = user.role==="Admin" && u.userId!==user.userId && u.role!=="Admin";
 
                   return (
                     <tr key={u._id}>
@@ -306,6 +321,12 @@ export default function DutyMonitor() {
                       <td>{u.fullName}</td>
                       <td>{u.role}</td>
                       <td>{u.branch}</td>
+                      <td>
+                        <strong>{u.onlineStatus || "Unknown"}</strong>
+                        {u.lastSeenAt && <div style={{color:"#536178",fontSize:12,whiteSpace:"nowrap"}}>
+                          {new Date(u.lastSeenAt).toLocaleDateString("en-GB",{timeZone:"America/Jamaica"})} · {formatTime(u.lastSeenAt)}
+                        </div>}
+                      </td>
                       <td>{badge(s)}</td>
                       <td>{formatTime(a?.clockInTime)}</td>
                       <td>{formatTime(a?.lunchOutTime)}</td>
@@ -323,31 +344,26 @@ export default function DutyMonitor() {
     boxShadow: "-4px 0 8px rgba(15,23,42,0.08)",
   }}
 >
-  {canForce ? (
-                          <button
-                            onClick={() => forceClockOut(u.userId, u.fullName)}
-                            style={{
-                              backgroundColor: "#dc2626",
-                              color: "white",
-                              border: "none",
-                              padding: "6px 10px",
-                              borderRadius: "4px",
-                              cursor: "pointer",
-                              fontWeight: "bold",
-                            }}
-                          >
+                        <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                          {canForce && <button type="button" disabled={working}
+                            onClick={()=>adminAction(u,a,false)}
+                            style={{background:"#aa3022",color:"white",border:0,padding:"7px 10px",borderRadius:5,fontWeight:700,cursor:"pointer"}}>
                             Force Clock Out
-                          </button>
-                        ) : (
-                          <span style={{ color: "#64748b" }}>—</span>
-                        )}
+                          </button>}
+                          {canSignOut && <button type="button" disabled={working}
+                            onClick={()=>adminAction(u,a,true)}
+                            style={{background:"#eef4ff",color:"#164187",border:"1px solid #bfcee5",padding:"7px 10px",borderRadius:5,fontWeight:700,cursor:"pointer"}}>
+                            Sign Out
+                          </button>}
+                          {!canSignOut && !canForce && <span>—</span>}
+                        </div>
                       </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan="12">No staff users found.</td>
+                  <td colSpan="13">No staff users found.</td>
                 </tr>
               )}
             </tbody>
@@ -355,7 +371,7 @@ export default function DutyMonitor() {
         </div>
 
         <div style={{ marginTop: "12px", color: "#64748b", fontSize: "13px" }}>
-          Note: “Completed” means staff clocked out for the day.
+          “Completed” means that shift ended. Attendance history lists each shift separately.
         </div>
       </div>
 
@@ -528,7 +544,17 @@ export default function DutyMonitor() {
           border: "1px solid #e5e7eb",
         }}
       >
-        <h2 style={{ marginTop: 0 }}>Attendance History Records</h2>
+        <h2 style={{marginTop:0}}>Attendance History Records</h2>
+        <div style={{marginBottom:12,color:"#40516b",fontSize:14}}>
+          <label style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600}}>
+            <input type="checkbox" checked={onlyAutomatic} onChange={e=>setOnlyAutomatic(e.target.checked)} />
+            Automatic clock-outs only
+          </label>{" · "}{visibleHistory.length} of {historyAttendance.length} sessions · Jamaica time
+          {mismatches>0 && <div role="status" style={{padding:12,marginTop:10,background:"#fff2c9",color:"#723d00",borderRadius:7}}>
+            {mismatches} automatic clock-out{mismatches===1?"":"s"} outside the 6 PM cutoff. Verify actual work in HR before using these hours.
+            Original timestamps are preserved. An unrecorded source cannot be identified from the time alone.
+          </div>}
+        </div>
 
         <div
   style={{
@@ -550,6 +576,7 @@ export default function DutyMonitor() {
 >
               <tr>
                 <th>Work Date</th>
+                <th>Session</th>
                 <th>User ID</th>
                 <th>Full Name</th>
                 <th>Role</th>
@@ -557,6 +584,7 @@ export default function DutyMonitor() {
                 <th>Lunch Out</th>
                 <th>Lunch In</th>
                 <th>Clock Out</th>
+                <th>Clock-out source</th>
                 <th>Status</th>
                 <th>Lunch Minutes</th>
                 <th>Worked Minutes</th>
@@ -564,10 +592,11 @@ export default function DutyMonitor() {
               </tr>
             </thead>
             <tbody>
-              {historyAttendance.length > 0 ? (
-                historyAttendance.map((row) => (
+              {visibleHistory.length > 0 ? (
+                visibleHistory.map((row) => (
                   <tr key={row._id}>
                     <td>{formatDate(row.workDate)}</td>
+                    <td style={{whiteSpace:"nowrap"}}>{row.attendanceNumber}</td>
                     <td>{row.userId}</td>
                     <td>{row.fullName}</td>
                     <td>{row.role}</td>
@@ -575,6 +604,9 @@ export default function DutyMonitor() {
                     <td>{formatTime(row.lunchOutTime)}</td>
                     <td>{formatTime(row.lunchInTime)}</td>
                     <td>{formatTime(row.clockOutTime)}</td>
+                    <td style={{color:row.clockOutInfo?.mismatch?"#9e3100":"#274067",fontWeight:600,minWidth:150}}>
+                      {row.clockOutInfo?.label || "Unknown"}
+                    </td>
                     <td>{badge(row.sessionStatus)}</td>
                     <td>{row.lunchMinutes}</td>
                     <td>{row.workedMinutes}</td>
@@ -583,7 +615,7 @@ export default function DutyMonitor() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan="12">No attendance records found for this period.</td>
+                  <td colSpan="14">No matching attendance records.</td>
                 </tr>
               )}
             </tbody>

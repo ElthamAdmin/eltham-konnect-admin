@@ -541,8 +541,7 @@ const navItems = [
   const practiceClock = clock?.mode === "Practice";
   const loadClock = async (alive = () => true) => {
     const id = ++clockRequest.current;
-    const {data} = await api.get("/api/auth/me/attendance-today");
-    const next = data?.data;
+    const next = await refreshMyDuty();
     if (!alive() || id !== clockRequest.current) return;
     if (!["Practice","Live"].includes(next?.clock?.mode)) throw new Error("Attendance mode unavailable.");
     setAttendance(next.attendance || null);
@@ -556,16 +555,27 @@ const navItems = [
     };
     refresh();
     window.addEventListener("ek-clock-changed",refresh);
+    // Reload in place on focus so changing tabs does not discard an unfinished work report.
+    const checkClock = () => {
+      if (document.visibilityState === "visible") {
+        loadClock(()=>alive).catch(()=>{ /* Keep the last view. The server validates every action. */ });
+      }
+    };
+    window.addEventListener("focus",checkClock);
+    const interval = window.setInterval(checkClock,60000);
     return () => {
       alive=false;
       window.removeEventListener("ek-clock-changed",refresh);
+      window.removeEventListener("focus",checkClock);
+      window.clearInterval(interval);
     };
     // Trigger only on a change of user or clock settings, not on every presence ping.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.userId]);
   const readyClock = clock?.owner === user?.userId && ["Live","Practice"].includes(clock?.mode) && !savingClock;
   const dutyStatus = !readyClock ? (savingClock?"Saving…":clock?"Reload clock":"Checking…") :
-    practiceClock ? clock.sessionStatus : attendance?.sessionStatus || user?.dutyStatus || "Off Duty";
+    practiceClock ? clock.sessionStatus : attendance?.sessionStatus ||
+      (["Clocked In","At Lunch"].includes(user?.dutyStatus) ? "Off Duty" : user?.dutyStatus || "Off Duty");
   const canClockIn = dutyStatus === "Off Duty" || dutyStatus === "Completed";
   const canLunchOut = dutyStatus === "On Duty";
   const canLunchIn = dutyStatus === "At Lunch";
@@ -578,18 +588,26 @@ const navItems = [
       <PracticeWork key={clock.owner+clock.day} clock={clock} reload={loadClock} busy={savingClock} />
     </div>
   ) : clock?.mode==="Unavailable" ? <button type="button" style={headerButtonStyle}
-    onClick={()=>window.dispatchEvent(new Event("ek-clock-changed"))}>Retry clock</button> : null;
+    onClick={()=>window.dispatchEvent(new Event("ek-clock-changed"))}>Retry clock</button> : clock?.mode==="Live" ? (
+    <div style={{marginBottom:8,fontSize:12,lineHeight:1.45,color:"#203857",background:"#edf4ff",padding:"7px 9px",borderRadius:7}}>
+      {clock.multipleOpen && <div role="alert" style={{color:"#922b17"}}>More than one open shift. Showing the latest. Ask HR to review today's punches.</div>}
+      {clock.afterCutoff ? "Shifts starting after the cutoff need a manual clock-out." : "Automatic clock-out at 6 PM Jamaica time."}
+      {" "}Logout leaves attendance unchanged.{" "}
+      <button type="button" disabled={savingClock} style={{border:0,padding:0,color:"#154291",background:"transparent",fontWeight:700,cursor:"pointer"}}
+        onClick={()=>window.dispatchEvent(new Event("ek-clock-changed"))}>Refresh clock</button>
+    </div>
+  ) : null;
   const doAction = async type => {
     if (!readyClock) return;
     setSavingClock(true);
     let saved=false;
     try {
       const path=practiceClock?"/api/auth/practice/":"/api/auth/";
-      await api.post(path+type,{day:clock.day,revision:clock.revision});
+      const payload=practiceClock ? {day:clock.day,revision:clock.revision} : {day:clock.day,snapshot:clock.snapshot};
+      const result=await api.post(path+type,payload,{timeout:20000});
       saved=true;
-      if (!practiceClock) await refreshMyDuty();
       await loadClock();
-      alert(practiceClock?"Practice recorded. Live attendance is unchanged.":"Saved.");
+      alert(practiceClock?"Practice recorded. Live attendance is unchanged.":result.data?.message || "Saved.");
     } catch(err) {
       setClock({mode:"Unavailable"});
       alert(saved?"Saved. Reload to see the updated clock.":err?.response?.data?.message || "Could not confirm. Reload your clock before trying again.");

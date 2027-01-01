@@ -1,217 +1,139 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import api from "../api";
 
 const AuthContext = createContext(null);
+const storedToken = () => localStorage.getItem("ek_token") || "";
+const clearLocal = () => {
+  localStorage.removeItem("ek_token");
+  localStorage.removeItem("ek_user");
+};
+function initialSession() {
+  const token = storedToken();
+  try {
+    const user = JSON.parse(localStorage.getItem("ek_user") || "null");
+    if (token && user?.userId) return {token,user};
+  } catch { /* Invalid local session. */ }
+  clearLocal();
+  return {token:"",user:null};
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-  try {
-    const stored =
-      localStorage.getItem(
-        "ek_user"
-      );
+  const [{user,token},setSession] = useState(initialSession);
+  const [loading,setLoading] = useState(Boolean(token));
+  const [validationError,setValidationError] = useState(false);
+  const [signOutWarning,setSignOutWarning] = useState(false);
 
-    return stored
-      ? JSON.parse(stored)
-      : null;
-  } catch (error) {
-    console.error(
-      "Stored staff session could not be read:",
-      error
-    );
+  const forget = useCallback(()=>{
+    setSession({user:null,token:""});
+    setLoading(false);
+    setValidationError(false);
+  },[]);
 
-    localStorage.removeItem(
-      "ek_user"
-    );
+  // A response from the previous person on a shared computer must never restore
+  // their name or permissions after Logout or a newer login.
+  const accept = useCallback((next)=>{
+    if (!token || token !== storedToken() || !next?.userId || next.userId !== user?.userId) return false;
+    localStorage.setItem("ek_user",JSON.stringify(next));
+    setSession({token,user:next});
+    return true;
+  },[token,user?.userId]);
 
-    localStorage.removeItem(
-      "ek_token"
-    );
-
-    return null;
-  }
-});
-
-  const [token, setToken] = useState(() => localStorage.getItem("ek_token") || "");
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-  let active = true;
-
-  const initializeAuthentication =
-    async () => {
-      if (!token || !user) {
-        localStorage.removeItem(
-          "ek_token"
-        );
-
-        localStorage.removeItem(
-          "ek_user"
-        );
-
-        if (active) {
-          setToken("");
-          setUser(null);
-          setLoading(false);
-        }
-
-        return;
-      }
-
-      try {
-        /*
-         * Validate the stored token against the live
-         * SystemUser record before rendering protected
-         * administration pages.
-         */
-        const response =
-          await api.get(
-            "/api/auth/me/attendance-today"
-          );
-
-        const validatedUser =
-          response.data?.data?.user;
-
-        if (
-          active &&
-          validatedUser
-        ) {
-          localStorage.setItem(
-            "ek_user",
-            JSON.stringify(
-              validatedUser
-            )
-          );
-
-          setUser(
-            validatedUser
-          );
-        }
-      } catch (error) {
-        /*
-         * The API interceptor handles 401 cleanup and
-         * redirection. Other temporary backend errors
-         * must not corrupt the stored session.
-         */
-        if (
-          error?.response?.status !==
-          401
-        ) {
-          console.error(
-            "Staff session validation failed:",
-            error
-          );
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
+  useEffect(()=>{
+    const changed = () => {
+      if (storedToken() !== token) forget();
     };
+    window.addEventListener("storage",changed);
+    window.addEventListener("pageshow",changed);
+    window.addEventListener("ek-session-ended",changed);
+    return ()=>{
+      window.removeEventListener("storage",changed);
+      window.removeEventListener("pageshow",changed);
+      window.removeEventListener("ek-session-ended",changed);
+    };
+  },[forget,token]);
 
-  initializeAuthentication();
+  useEffect(()=>{
+    if (!token || !loading) return;
+    let active=true;
+    api.get("/api/auth/me/attendance-today",{timeout:15000}).then(res=>{
+      if (!active || token!==storedToken()) return;
+      if (!accept(res.data?.data?.user)) setValidationError(true);
+      setLoading(false);
+    }).catch(()=>{
+      if (active && token===storedToken()) {
+        setValidationError(true);
+        setLoading(false);
+      }
+    });
+    return ()=>{active=false;};
+  },[token,loading,accept]);
 
-  return () => {
-    active = false;
-  };
-}, []);
-
-  const login = async (email, password) => {
-    const res = await api.post("/api/auth/login", { email, password });
-
-    const t = res.data.token;
-    const u = res.data.data;
-
-    localStorage.setItem("ek_token", t);
-    localStorage.setItem("ek_user", JSON.stringify(u));
-
-    setToken(t);
-    setUser(u);
-
+  const login = async (email,password) => {
+    const res = await api.post("/api/auth/login",{email,password},{timeout:30000});
+    const t=res.data.token, u=res.data.data;
+    localStorage.setItem("ek_user",JSON.stringify(u));
+    localStorage.setItem("ek_token",t);
+    setSignOutWarning(false);
+    setValidationError(false);
+    setLoading(false);
+    setSession({token:t,user:u});
     return u;
   };
 
-  const logout = async () => {
-  try {
-    if (token) {
-      await api.post("/api/auth/logout");
-    }
-  } catch (error) {
-    console.error("Logout presence update failed:", error);
-  } finally {
-    localStorage.removeItem("ek_token");
-    localStorage.removeItem("ek_user");
-    setToken("");
-    setUser(null);
-  }
-};
-
-  const refreshMyDuty = async () => {
-    const res = await api.get("/api/auth/me/attendance-today");
-    const updatedUser = res.data?.data?.user || user;
-
-    // Update stored user duty status if backend changed
-    if (updatedUser) {
-      localStorage.setItem("ek_user", JSON.stringify(updatedUser));
-      setUser(updatedUser);
-    }
-
-    return res.data?.data;
+  const logout = () => {
+    // Clear this device first. The server call must use this exact session,
+    // even if another employee signs in before the response arrives.
+    if (token && storedToken()===token) clearLocal();
+    forget();
+    if (!token) return;
+    void api.post("/api/auth/logout",{},{
+      timeout:8000,headers:{Authorization:"Bearer "+token}
+    }).catch(err=>{
+      if (!storedToken() && err?.response?.status!==401) setSignOutWarning(true);
+    });
   };
 
-  const updatePresence = async (onlineStatus) => {
-  const res = await api.post("/api/auth/presence", { onlineStatus });
-  const updatedUser = res.data?.data || user;
+  const refreshMyDuty = useCallback(async ()=>{
+    const res=await api.get("/api/auth/me/attendance-today",{timeout:15000});
+    if (!accept(res.data?.data?.user)) throw new Error("Account changed.");
+    return res.data.data;
+  },[accept]);
 
-  if (updatedUser) {
-    localStorage.setItem("ek_user", JSON.stringify(updatedUser));
-    setUser(updatedUser);
-  }
-
-  return updatedUser;
-};
-
-useEffect(() => {
-  if (!token || !user) return;
-
-  const pingPresence = async () => {
-    try {
-      const res = await api.post("/api/auth/presence-ping");
-      const updatedUser = res.data?.data || user;
-
-      if (updatedUser) {
-        localStorage.setItem("ek_user", JSON.stringify(updatedUser));
-        setUser(updatedUser);
-      }
-    } catch (error) {
-      console.error("Presence ping failed:", error);
-    }
+  const updatePresence = async onlineStatus => {
+    const res=await api.post("/api/auth/presence",{onlineStatus},{timeout:10000});
+    if (accept(res.data?.data)) return res.data.data;
   };
 
-  pingPresence();
+  useEffect(()=>{
+    if (!token || loading || validationError) return;
+    let active=true;
+    const ping=async ()=>{
+      if (token!==storedToken()) return;
+      try {
+        const res=await api.post("/api/auth/presence-ping",{},{timeout:10000});
+        if (active) accept(res.data?.data);
+      } catch { /* Retry on the next heartbeat. The API handles revoked sessions. */ }
+    };
+    ping();
+    const timer=setInterval(ping,120000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[token,loading,validationError,accept]);
 
-  const interval = setInterval(pingPresence, 120000);
-
-  return () => clearInterval(interval);
-}, [token, user?.userId]);
-
-  const value = useMemo(
-    () => ({
-      user,
-      token,
-      loading,
-      isAuthenticated: !!token && !!user,
-      login,
-      logout,
-      refreshMyDuty,
-      updatePresence,
-    }),
-    [user, token, loading]
-  );
-
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  const value={user,token,loading,isAuthenticated:Boolean(token && user && !validationError),
+    login,logout,refreshMyDuty,updatePresence};
+  return <AuthContext.Provider value={value}>
+    {signOutWarning && !token && <div role="alert" style={{padding:12,background:"#fff2c9",color:"#613500"}}>
+      Signed out on this browser. EKOS could not confirm server sign-out. An admin can end staff sessions in Duty.
+    </div>}
+    {loading && token ? <div role="status" style={{padding:24}}>
+      Checking your account…{" "}<button type="button" onClick={logout}>Logout</button>
+    </div> : validationError && token ? <div role="alert" style={{padding:24}}>
+      <p>EKOS could not verify your account. Check your connection.</p>
+      <button type="button" onClick={()=>{setValidationError(false);setLoading(true);}}>Retry</button>{" "}
+      <button type="button" onClick={logout}>Logout</button>
+    </div> : children}
+  </AuthContext.Provider>;
 }
 
-export function useAuth() {
-  return useContext(AuthContext);
-}
+// eslint-disable-next-line react-refresh/only-export-components
+export function useAuth() { return useContext(AuthContext); }

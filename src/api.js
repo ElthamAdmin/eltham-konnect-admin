@@ -9,12 +9,12 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("ek_token");
 
-  if (token) {
+  if (token && config.url !== "/api/auth/logout") {
     config.headers.Authorization = `Bearer ${token}`;
   }
 
   return config;
-});
+}, undefined, { synchronous: true });
 
 const authenticationFailureCodes = new Set([
   "INVALID_TOKEN",
@@ -41,14 +41,14 @@ api.interceptors.response.use(
      */
     const shouldEndSession =
       status === 401 &&
-      (
-        !storedToken ||
-        authenticationFailureCodes.has(code)
-      );
+      storedToken &&
+      error?.config?.headers?.Authorization === "Bearer " + storedToken &&
+      authenticationFailureCodes.has(code);
 
     if (shouldEndSession) {
       localStorage.removeItem("ek_token");
       localStorage.removeItem("ek_user");
+      window.dispatchEvent(new Event("ek-session-ended"));
 
       if (window.location.pathname !== "/login") {
         window.location.replace("/login");
