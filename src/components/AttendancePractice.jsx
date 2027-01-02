@@ -7,7 +7,7 @@ const localTime = time => time ? new Date(time).toLocaleTimeString("en-JM",{
 }) : "—";
 const stamp = t => new Date(t).toLocaleString("en-JM",{timeZone:"America/Jamaica"});
 const hasLog = d => Boolean(d.attendanceNumber || d.clockInTime || d.sourceWorkedMinutes);
-const hours = mins => (Number(mins || 0)/60).toFixed(2)+" h";
+const hours = mins => mins===null?"Pending": (Number(mins || 0)/60).toFixed(2)+" h";
 const message = e => e.response?.data?.message || "Could not confirm the change. Refresh before trying again.";
 
 function ClockSettings({profile,busy,save}) {
@@ -42,6 +42,7 @@ function ClockSettings({profile,busy,save}) {
 
 function DayReview({period,profile,busy,save}) {
   const days=period.dailyEntries;
+  const pending=x=> x.reviewKind==="Unrecorded" || (!x.reviewKind && (period.assistanceHold || period.duplicateExclusions?.some(ex=>ex.workDate===x.workDate)));
   const drills=period.drillDates || [];
   const practice=period.practiceDates || [];
   const mixed=days.some(d=>d.reviewKind && !practice.includes(d.workDate));
@@ -53,8 +54,9 @@ function DayReview({period,profile,busy,save}) {
   const [confirmed,setConfirm]=useState(false);
   const [unscheduled,setUnscheduled]=useState(false);
   const d=days.find(x=>x.workDate===date);
+  const protectedWork=["Unrecorded","Correction"].includes(d?.reviewKind);
   const prior=[...(period.dayReviews || [])].reverse().find(r=>r.workDate===date);
-  const original=d?.reviewKind ? prior?.original : d;
+  const original=d?.reviewKind ? (prior?.original || d) : d;
   const reset=()=>{setKind("");setReason("");setMinutes("");setConfirm(false);setUnscheduled(false);};
   const closed=period.periodEnd<profile.today;
   const assisting=kind==="Assistance";
@@ -72,29 +74,29 @@ function DayReview({period,profile,busy,save}) {
   };
   return <details className="ap-block">
     <summary>Review test days and actual assistance{waiting.length ? " · "+waiting.length+" to verify" : ""}</summary>
-    <p>Attendance period {period.periodStart} to {period.periodEnd}. Verify one date at a time. Original clock events stay on file. A decision changes the draft totals and creates a review entry. No money moves.</p>
+    <p>Attendance period {period.periodStart} to {period.periodEnd}. For unrecorded hours or corrected punches, use Attendance reconciliation above. Verify one date at a time. Original clock events stay on file. A decision changes the draft totals and creates a review entry. No money moves.</p>
     {!closed ? <p>Review days after this period ends. Refresh Attendance first to include the latest records.</p> : <>
       {waiting.length>0 && <p className="ap-hint">Verify {waiting.map(x=>x.workDate).join(", ")} before submitting.</p>}
       <div className="ap-fields">
         <label>Work date
           <select value={date} onChange={e=>{reset();setDate(e.target.value);}}>
             <option value="">Choose a date</option>
-            {days.map(x=><option key={x.workDate} value={x.workDate}>{x.workDate} · {x.reviewKind || x.dayStatus} · {hours(x.payableWorkedMinutes)}{drills.includes(x.workDate)?" · Drill":""}</option>)}
+            {days.map(x=><option key={x.workDate} value={x.workDate}>{x.workDate} · {x.reviewKind || x.dayStatus} · {pending(x)?"Pending":hours(x.payableWorkedMinutes)}{drills.includes(x.workDate)?" · Drill":""}</option>)}
           </select>
         </label>
         {d && possible && <label>Review decision
           <select value={kind} onChange={e=>{reset();setKind(e.target.value);}}>
             <option value="">Choose after verifying</option>
-            {!reported && (hasLog(d) || drills.includes(date)) && <option value="Simulation">Simulation only · no work performed</option>}
+            {!reported && !protectedWork && (hasLog(d) || drills.includes(date)) && <option value="Simulation">Simulation only · no work performed</option>}
             <option value="Assistance">Actual assistance or required testing</option>
-            {original.dayStatus==="Absent" && !hasLog(d) && !drills.includes(date) && <option value="No shift">No shift was scheduled</option>}
-            {original.dayStatus==="Present" && hasLog(d) && original.payablePhysicalWorkedMinutes>0 && !practice.includes(date) && !drills.includes(date) && <option value="Keep">Confirm original payable time</option>}
+            {!protectedWork && original.dayStatus==="Absent" && !hasLog(d) && !drills.includes(date) && <option value="No shift">No shift was scheduled</option>}
+            {!protectedWork && !period.duplicateExclusions?.some(ex=>ex.workDate===date) && original.dayStatus==="Present" && hasLog(d) && original.payablePhysicalWorkedMinutes>0 && !practice.includes(date) && !drills.includes(date) && <option value="Keep">Confirm original payable time</option>}
             {d.reviewKind && <option value="Restore">Restore original day</option>}
           </select>
         </label>}
       </div>
       {d && <div className="ap-hint">
-        <strong>{date}</strong> · Original punches {localTime(d.clockInTime)} – {localTime(d.clockOutTime)} · Source {hours(d.sourceWorkedMinutes)} · Current payable {hours(d.payableWorkedMinutes)}
+        <strong>{date}</strong> · Original punches {localTime(d.clockInTime)} – {localTime(d.clockOutTime)} · Source {hours(d.sourceWorkedMinutes)} · Draft time {pending(d)?"Pending":hours(d.payableWorkedMinutes)}
         {d.attendanceNumber && <div>Source records {d.attendanceNumber}</div>}
         {items?.events?.length>0 && <div>Practice events {items.events.map(e=>e.action+" "+localTime(e.at)).join(" · ")}</div>}
         {items?.reports?.map((r,i)=><div key={i}><strong>Work reported · {r.minutes} min</strong> · {stamp(r.at)} · {r.evidence}</div>)}
@@ -164,7 +166,7 @@ export default function AttendancePractice({employeeId,period,reload,onSettingsC
       <p>{profile.from ? "Practice started "+profile.from+". "+(profile.liveFrom?"Live attendance starts "+profile.liveFrom+".":"No onboarding date set.")+" Simulated punches stay outside payroll." :
         "Live clock as of "+profile.today+" (Jamaica)."+(profile.latest?.liveFrom?" Onboarding date "+profile.latest.liveFrom+".":"")}</p>
       <ClockSettings key={profile.version} profile={profile} busy={busy} save={b=>post(b,false)}/>
-      {period?.status==="Draft" && !period.payrollNumber && <DayReview period={period} profile={profile} busy={busy} save={b=>post(b,true)}/>}
+      {period?.status==="Draft" && !period.payrollNumber && <DayReview key={period.updatedAt} period={period} profile={profile} busy={busy} save={b=>post(b,true)}/>}
       {profile.drills.length>0 && <details className="ap-block"><summary>Practice activity · {from ? "selected period" : "today"}</summary>
         {profile.drills.map(s=><div className="ap-row" key={s.day}>{s.day} · {s.events.map(e=>e.action+" "+localTime(e.at)).join(" · ")}
           {s.reports?.map((r,i)=><div key={i}><strong>Work total {r.minutes} min</strong> · {stamp(r.at)} · {r.evidence}</div>)}

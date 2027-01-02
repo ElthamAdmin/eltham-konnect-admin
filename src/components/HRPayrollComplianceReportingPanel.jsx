@@ -424,7 +424,7 @@ function HRPayrollComplianceReportingPanel({ employees = [] }) {
                       {row.attendance && (
                         <div style={{ marginTop: "6px" }}>
                           {row.attendance.periodNumber}<br />
-                          {(row.attendance.payableMinutes / 60).toFixed(2)} payable hrs
+                          {row.attendance.payableMinutes===null?"Hours pending HR review":(row.attendance.payableMinutes / 60).toFixed(2)+" payable hrs"}
                         </div>
                       )}
                     </td>

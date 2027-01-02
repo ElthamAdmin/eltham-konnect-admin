@@ -14,9 +14,10 @@ export default function DutyMonitor() {
   const [historyAttendance, setHistoryAttendance] = useState([]);
   const [working,setWorking] = useState(false);
   const [onlyAutomatic,setOnlyAutomatic] = useState(false);
+  const [onlyDuplicates,setOnlyDuplicates]=useState(false);
   const historyRequest = useRef(0);
   const dutyRequest = useRef(0);
-  const visibleHistory = historyAttendance.filter(row=>!onlyAutomatic || row.clockOutInfo?.automatic);
+  const visibleHistory = historyAttendance.filter(row=>(!onlyAutomatic || row.clockOutInfo?.automatic) && (!onlyDuplicates || row.duplicateWith?.length));
   const mismatches = historyAttendance.filter(row=>row.clockOutInfo?.mismatch).length;
   const [summary, setSummary] = useState([]);
   const [historyRange, setHistoryRange] = useState({
@@ -247,7 +248,7 @@ export default function DutyMonitor() {
         <strong>Date:</strong> {workDate || "—"} &nbsp; | &nbsp;
         <strong>Auto refresh:</strong> every 15 seconds
         <div style={{marginTop:6,fontSize:13,color:"#40516b"}}>
-          Times are shown in Jamaica time. Day shifts close automatically at 6 PM.
+          Times are shown in Jamaica time. Accounts with no update for five minutes display Inactive. This leaves their login and shift unchanged. Day shifts close automatically at 6 PM.
           Force Clock Out ends the shift. Sign Out ends staff access on all devices and leaves the shift unchanged.
         </div>
       </div>
@@ -286,7 +287,7 @@ export default function DutyMonitor() {
                 <th>Full Name</th>
                 <th>Role</th>
                 <th>Branch</th>
-                <th>Account · last reported</th>
+                <th>Account activity</th>
                 <th>Shift</th>
                 <th>Clock In</th>
                 <th>Lunch Out</th>
@@ -322,7 +323,7 @@ export default function DutyMonitor() {
                       <td>{u.role}</td>
                       <td>{u.branch}</td>
                       <td>
-                        <strong>{u.onlineStatus || "Unknown"}</strong>
+                        <strong>{u.accountActivity || u.onlineStatus || "Unknown"}</strong>
                         {u.lastSeenAt && <div style={{color:"#536178",fontSize:12,whiteSpace:"nowrap"}}>
                           {new Date(u.lastSeenAt).toLocaleDateString("en-GB",{timeZone:"America/Jamaica"})} · {formatTime(u.lastSeenAt)}
                         </div>}
@@ -480,6 +481,7 @@ export default function DutyMonitor() {
         }}
       >
         <h2 style={{ marginTop: 0 }}>Staff Work Summary</h2>
+        <p style={{fontSize:13,color:"#435972"}}>Each punch date counts once, even with multiple sessions. Time here comes from punches, before HR corrections. Confirmed copies are omitted from counted time. Use HR for verified hours.</p>
 
         <div
   style={{
@@ -504,9 +506,13 @@ export default function DutyMonitor() {
                 <th>Full Name</th>
                 <th>Role</th>
                 <th>Branch</th>
-                <th>Total Days</th>
-                <th>Total Worked Minutes</th>
-                <th>Total Worked Time</th>
+                <th>Sessions</th>
+                <th>Punch dates</th>
+                <th>Dates with a completed shift</th>
+                <th>Excluded copies</th>
+                <th>Raw minutes</th>
+                <th>Counted minutes</th>
+                <th>Counted time</th>
                 <th>Total Lunch Minutes</th>
                 <th>Total Lunch Time</th>
               </tr>
@@ -519,7 +525,11 @@ export default function DutyMonitor() {
                     <td>{item.fullName}</td>
                     <td>{item.role}</td>
                     <td>{item.branch}</td>
+                    <td>{item.sessionCount ?? "—"}</td>
                     <td>{item.totalDays}</td>
+                    <td>{item.completedDays ?? "—"}</td>
+                    <td>{item.excludedCount ?? "—"}</td>
+                    <td>{item.rawMinutes ?? "—"}</td>
                     <td>{item.totalWorkedMinutes}</td>
                     <td>{item.totalWorkedLabel}</td>
                     <td>{item.totalLunchMinutes}</td>
@@ -528,7 +538,7 @@ export default function DutyMonitor() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan="9">No attendance summary found.</td>
+                  <td colSpan="13">No attendance summary found.</td>
                 </tr>
               )}
             </tbody>
@@ -549,7 +559,14 @@ export default function DutyMonitor() {
           <label style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600}}>
             <input type="checkbox" checked={onlyAutomatic} onChange={e=>setOnlyAutomatic(e.target.checked)} />
             Automatic clock-outs only
+          </label>
+          <label style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600,marginLeft:14}}>
+            <input type="checkbox" checked={onlyDuplicates} onChange={e=>setOnlyDuplicates(e.target.checked)} />
+            Possible duplicates only
           </label>{" · "}{visibleHistory.length} of {historyAttendance.length} sessions · Jamaica time
+          {historyAttendance.some(row=>row.duplicateWith?.length>0) && <div style={{padding:10,background:"#eaf3ff",marginTop:8,borderRadius:6}}>
+            Matching sessions found. Check the session IDs in HR → Attendance → Attendance reconciliation before excluding a copy.
+          </div>}
           {mismatches>0 && <div role="status" style={{padding:12,marginTop:10,background:"#fff2c9",color:"#723d00",borderRadius:7}}>
             {mismatches} automatic clock-out{mismatches===1?"":"s"} outside the 6 PM cutoff. Verify actual work in HR before using these hours.
             Original timestamps are preserved. An unrecorded source cannot be identified from the time alone.
@@ -596,7 +613,11 @@ export default function DutyMonitor() {
                 visibleHistory.map((row) => (
                   <tr key={row._id}>
                     <td>{formatDate(row.workDate)}</td>
-                    <td style={{whiteSpace:"nowrap"}}>{row.attendanceNumber}</td>
+                    <td style={{whiteSpace:"nowrap"}}>{row.attendanceNumber}
+                      {row.duplicateWith?.length>0 && <div style={{fontWeight:700,color:row.excluded?"#8f2513":"#885000"}}>
+                        {row.excluded?"Excluded copy":"Matching session"}<div style={{fontWeight:400}}>{row.duplicateWith.join(", ")}</div>
+                      </div>}
+                    </td>
                     <td>{row.userId}</td>
                     <td>{row.fullName}</td>
                     <td>{row.role}</td>

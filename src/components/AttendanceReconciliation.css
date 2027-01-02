@@ -1,0 +1,9 @@
+.ap-card.ar-card{border-left-color:#117467}
+.ar-card .ar-tag{background:#e7f4f2;color:#115f54}
+.ar-summary{display:flex;gap:8px 22px;flex-wrap:wrap;background:#f2f6fb;color:#395272;padding:10px 12px;border-radius:7px;margin:12px 0;font-size:13px}
+.ar-summary b{color:#123f7a}
+.ar-source{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;border:1px solid #d2ddeb;border-radius:8px;margin:7px 0;padding:10px 12px;font-size:13px;background:#f8fbff}
+.ar-source strong{display:block;color:#834503}
+.ar-card .ap-block>label:not(.ap-check){margin-top:12px}
+.ar-card button{background:#0a6259}
+.ar-card button:focus-visible,.ar-card summary:focus-visible{outline:3px solid #297ab5;outline-offset:3px}

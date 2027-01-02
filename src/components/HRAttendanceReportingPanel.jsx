@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -134,10 +135,7 @@ function HRAttendanceReportingPanel({
       [employees]
     );
 
-  const fetchAttendanceReport =
-    async (
-      filterOverrides = filters
-    ) => {
+  const fetchAttendanceReport = useCallback(async filterOverrides => {
       try {
         setLoading(true);
         setError("");
@@ -186,11 +184,11 @@ function HRAttendanceReportingPanel({
       } finally {
         setLoading(false);
       }
-    };
+    }, []);
 
   useEffect(() => {
-    fetchAttendanceReport();
-  }, []);
+    fetchAttendanceReport({startDate:monthRange.startDate,endDate:monthRange.endDate});
+  }, [fetchAttendanceReport,monthRange]);
 
   const updateFilter = (
     field,
@@ -346,7 +344,7 @@ function HRAttendanceReportingPanel({
             type="button"
             style={primaryButton}
             onClick={() =>
-              fetchAttendanceReport()
+              fetchAttendanceReport(filters)
             }
             disabled={loading}
           >
@@ -531,7 +529,7 @@ function HRAttendanceReportingPanel({
             type="button"
             style={primaryButton}
             onClick={() =>
-              fetchAttendanceReport()
+              fetchAttendanceReport(filters)
             }
             disabled={loading}
           >
@@ -564,6 +562,12 @@ function HRAttendanceReportingPanel({
         </div>
       )}
 
+      {report?.pendingPeriods?.length>0 && <div role="status" style={{background:"#ffefce",color:"#673800",padding:14,borderRadius:10}}>
+        <strong>Pending HR review · excluded from totals and rates</strong>
+        {report.pendingPeriods.map(p=><div key={p.periodNumber}>{p.employeeId} · {p.periodKey} · {p.reason}</div>)}
+        {!summary.totalPeriods && <div>No other periods to report. Hours are unknown for the records above.</div>}
+      </div>}
+
       <div
         style={{
           display: "grid",
@@ -572,7 +576,7 @@ function HRAttendanceReportingPanel({
           gap: "14px",
         }}
       >
-        {statCards.map((card) => (
+        {!(report?.pendingPeriods?.length && !summary.totalPeriods) && statCards.map((card) => (
           <div
             key={card.label}
             style={{

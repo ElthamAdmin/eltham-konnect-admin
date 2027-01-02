@@ -145,6 +145,46 @@ function PayrollRuleCoverage() {
   </section>;
 }
 
+const emptyPreview = {
+        grossPay: 0,
+    scheduledPayDate: "",
+    payDate: "",
+    compensationType: "Salary",
+    statutoryTreatment: "Standard",
+    applyEmployeeStatutoryDeductions: true,
+    applyEmployerStatutoryContributions: true,
+    targetNetPay: 0,
+    employerSupportAllowance: 0,
+    nisEmployee: 0,
+    nhtEmployee: 0,
+    educationTax: 0,
+    incomeTax: 0,
+    pensionEmployee: 0,
+    totalDeductions: 0,
+    netPayBeforeAdvance: 0,
+    advanceRecovery: 0,
+    netPay: 0,
+    nisEmployer: 0,
+    nhtEmployer: 0,
+    educationTaxEmployer: 0,
+    heartEmployer: 0,
+    totalEmployerContributions: 0,
+    totalPayrollCost: 0,
+    statutoryRuleCode: "",
+    advanceRecoveries: [],
+    minimumWageAssessment: {
+      applicable: true,
+      hourlyRate: 0,
+      workedHours: 0,
+      minimumGrossPay: 0,
+      assessedGrossPay: 0,
+      shortfall: 0,
+      compliant: true,
+      warning: "",
+      ruleCode: "",
+    },
+  };
+
 function Payroll() {
   const { user } = useAuth();
 
@@ -193,46 +233,6 @@ const [ytdLoading, setYtdLoading] = useState(false);
     user?.role === "Admin" ||
     (user?.permissions || []).includes("payrollApprove");
 
-    const emptyPreview = {
-        grossPay: 0,
-    scheduledPayDate: "",
-    payDate: "",
-    compensationType: "Salary",
-    statutoryTreatment: "Standard",
-    applyEmployeeStatutoryDeductions: true,
-    applyEmployerStatutoryContributions: true,
-    targetNetPay: 0,
-    employerSupportAllowance: 0,
-    nisEmployee: 0,
-    nhtEmployee: 0,
-    educationTax: 0,
-    incomeTax: 0,
-    pensionEmployee: 0,
-    totalDeductions: 0,
-    netPayBeforeAdvance: 0,
-    advanceRecovery: 0,
-    netPay: 0,
-    nisEmployer: 0,
-    nhtEmployer: 0,
-    educationTaxEmployer: 0,
-    heartEmployer: 0,
-    totalEmployerContributions: 0,
-    totalPayrollCost: 0,
-    statutoryRuleCode: "",
-    advanceRecoveries: [],
-    minimumWageAssessment: {
-      applicable: true,
-      hourlyRate: 0,
-      workedHours: 0,
-      minimumGrossPay: 0,
-      assessedGrossPay: 0,
-      shortfall: 0,
-      compliant: true,
-      warning: "",
-      ruleCode: "",
-    },
-  };
-
   const [preview, setPreview] =
     useState(emptyPreview);
 
@@ -246,7 +246,7 @@ const [ytdLoading, setYtdLoading] = useState(false);
   const [previewIssue,setPreviewIssue] = useState("");
   const [verifiedForm,setVerifiedForm] = useState(null);
   useEffect(()=>{
-    const {employeeId,payPeriod}=form;
+    const employeeId=form.employeeId, payPeriod=form.payPeriod;
     if(!employeeId || !payPeriod) return;
     let active=true;
     loadPayBasis(employeeId,payPeriod).then(basis=>{
@@ -1312,28 +1312,6 @@ const exportPayrollRegisterCsv = () => {
     }
   };
 
-  const changePage = async (page) => {
-    try {
-      setLoading(true);
-      await loadPayroll(page, pagination.limit);
-    } catch (pageError) {
-      setError(pageError?.response?.data?.message || "Could not load Payroll.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const changeLimit = async (limit) => {
-    try {
-      setLoading(true);
-      await loadPayroll(1, limit);
-    } catch (limitError) {
-      setError(limitError?.response?.data?.message || "Could not load Payroll.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <div style={{ maxWidth: "1500px", margin: "0 auto" }}>
       <div style={{ marginBottom: "20px" }}>
@@ -1761,15 +1739,15 @@ const exportPayrollRegisterCsv = () => {
         </section>
 
         <h3 style={{ color: ROYAL_BLUE, marginBottom: "10px" }}>
-          Attendance Summary for Pay Period
+          Calendar-month punches · before HR time corrections
         </h3>
         <div style={metricGridStyle}>
           <Metric
-            label="Days Worked"
+            label="Dates with punches"
             value={attendanceLoading ? "Loading…" : attendance.totalDays || 0}
           />
           <Metric
-            label="Worked Hours"
+            label="Time from punches"
             value={
               attendanceLoading
                 ? "Loading…"
@@ -1777,7 +1755,7 @@ const exportPayrollRegisterCsv = () => {
             }
           />
           <Metric
-            label="Lunch Hours"
+            label="Recorded breaks"
             value={
               attendanceLoading
                 ? "Loading…"

@@ -1,3 +1,4 @@
+import AttendanceReconciliation from "./AttendanceReconciliation";
 import AttendancePractice from "./AttendancePractice";
 import { useAuth } from "../context/AuthContext";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +8,7 @@ const BLUE = "#0B3D91";
 const BORDER = "#dbe3ef";
 const MUTED = "#64748b";
 
-const minutesToHours = (value) =>
+const minutesToHours = (value) => value===null ? "Pending" :
   `${(Number(value || 0) / 60).toFixed(2)} hrs`;
 
 const todayYmd = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"America/Jamaica"}).format(new Date());
@@ -247,7 +248,12 @@ function AttendancePeriodsPanel({
       entry.dayStatus !== "No Record" &&
       (entry.exceptionNotes || ["Absent", "Incomplete"].includes(entry.dayStatus))
   );
-    const maySubmit =
+  const held=Boolean(selectedPeriod?.assistanceHold || selectedPeriod?.dailyEntries?.some(d=>d.reviewKind==="Unrecorded") ||
+    selectedPeriod?.duplicateExclusions?.some(ex=>!selectedPeriod.dailyEntries.some(d=>d.workDate===ex.workDate && ["Correction","Simulation","Assistance"].includes(d.reviewKind))));
+  const awaiting=entry=>entry.reviewKind==="Unrecorded" ||
+    (selectedPeriod.assistanceHold && !entry.reviewKind) ||
+    (!entry.reviewKind && selectedPeriod.duplicateExclusions?.some(ex=>ex.workDate===entry.workDate));
+  const maySubmit = !held &&
     ["Draft", "Reopened"].includes(
       selectedPeriod?.status
     ) &&
@@ -317,6 +323,13 @@ function AttendancePeriodsPanel({
 
       {error ? <div style={errorBox}>{error}</div> : null}
 
+      {held && <div role="status" style={warningBox}>
+        <strong>Payroll on hold · {selectedPeriod.assistanceHold || selectedPeriod.dailyEntries.some(d=>d.reviewKind==="Unrecorded") ? "Assistance Confirmed – Hours Unrecorded" : "Duplicate requires a day review"}</strong>
+        <div>Scheduled hours and original punches are shown for reference. Payable time, absences and payroll treatment still need review.</div>
+      </div>}
+      {!selfService && user?.role==="Admin" && selectedPeriod && !error && (
+        <AttendanceReconciliation key={selectedPeriod.periodNumber+"/"+selectedPeriod.updatedAt} period={selectedPeriod} reload={loadPeriods} today={todayYmd()}/>
+      )}
       {!selfService && user?.role==="Admin" && employeeId && periodKey && !error ? (
         <AttendancePractice key={employeeId+"/"+periodKey+"/"+(selectedPeriod?.periodNumber || "")}
           employeeId={employeeId} period={selectedPeriod} reload={loadPeriods}
@@ -386,7 +399,7 @@ function AttendancePeriodsPanel({
                     type="button"
                     onClick={refreshDraft}
                     title="Restore day reviews before refreshing the source."
-                    disabled={actionLoading || selectedPeriod.dailyEntries.some(d=>d.reviewKind)}
+                    disabled={actionLoading || held || selectedPeriod.duplicateExclusions?.length>0 || selectedPeriod.dailyEntries.some(d=>d.reviewKind)}
                     style={secondaryButton}
                   >
                     Refresh Attendance
@@ -430,7 +443,7 @@ function AttendancePeriodsPanel({
                     {showLockForm ? "Close Lock Form" : "Lock to Payroll"}
                   </button>
                 ) : null}
-                {["Draft", "Reopened"].includes(selectedPeriod.status) ? (
+                {!held && ["Draft", "Reopened"].includes(selectedPeriod.status) ? (
                   <button type="button" onClick={() => setShowAdjustment((value) => !value)} style={secondaryButton}>
                     {showAdjustment ? "Close Adjustment" : "+ Request Adjustment"}
                   </button>
@@ -443,7 +456,7 @@ function AttendancePeriodsPanel({
               ].includes(
                 selectedPeriod.status
               ) &&
-              !maySubmit ? (
+              !held && !maySubmit ? (
                 <div style={warningBox}>
                   This period remains open
                   through{" "}
@@ -470,7 +483,7 @@ function AttendancePeriodsPanel({
               </div>
             ) : null}
 
-            {showAdjustment ? (
+            {!held && showAdjustment ? (
               <div style={adjustmentGrid}>
                 <label style={label}>Work date<input type="date" min={selectedPeriod.periodStart} max={selectedPeriod.periodEnd} value={adjustment.workDate} onChange={(e) => setAdjustment({ ...adjustment, workDate: e.target.value })} style={input} /></label>
                 <label style={label}>Adjustment type<select value={adjustment.adjustmentType} onChange={(e) => setAdjustment({ ...adjustment, adjustmentType: e.target.value })} style={input}>{["Clock In", "Clock Out", "Lunch", "Worked Time", "Late Arrival", "Absence", "Overtime", "Rest-Day Work", "Public-Holiday Work", "Other"].map((type) => <option key={type}>{type}</option>)}</select></label>
@@ -485,16 +498,18 @@ function AttendancePeriodsPanel({
             <h3 style={title}>Daily Attendance Register</h3>
             <div style={tableWrap}>
               <table style={table}>
-                <thead><tr>{["Date", "Day", "Status", "Schedule", "Clock In", "Clock Out", "Source", "Payable", "Late", "Absence", "Classification / Exception"].map((heading) => <th key={heading} style={th}>{heading}</th>)}</tr></thead>
+                <thead><tr>{["Date", "Day", "Status", "Schedule", "Raw In", "Raw Out", "Source", "Payable", "Late", "Absence", "Classification / Exception"].map((heading) => <th key={heading} style={th}>{heading}</th>)}</tr></thead>
                 <tbody>
                   {(selectedPeriod.dailyEntries || []).map((entry) => (
                     <tr key={entry.workDate} style={entry.exceptionNotes || ["Absent", "Incomplete"].includes(entry.dayStatus) ? { backgroundColor: "#fff7ed" } : undefined}>
-                      <td style={td}>{entry.workDate}</td><td style={td}>{entry.dayName}</td><td style={td}><DayStatus status={entry.dayStatus} /></td>
+                      <td style={td}>{entry.workDate}</td><td style={td}>{entry.dayName}</td><td style={td}><DayStatus status={awaiting(entry)?"Pending review":entry.dayStatus} /></td>
                       <td style={td}>{entry.scheduledStartTime && entry.scheduledEndTime ? `${entry.scheduledStartTime}–${entry.scheduledEndTime}` : "—"}</td>
                       <td style={td}>{formatTime(entry.clockInTime)}</td><td style={td}>{formatTime(entry.clockOutTime)}</td>
-                      <td style={td}>{minutesToHours(entry.sourceWorkedMinutes)}</td><td style={td}><strong>{minutesToHours(entry.payableWorkedMinutes)}</strong></td>
-                      <td style={td}>{entry.lateMinutes || 0} min</td><td style={td}>{entry.absenceMinutes || 0} min</td>
-                      <td style={{ ...td, minWidth: "260px" }}>{entry.restDay ? "Rest day. " : ""}{entry.publicHoliday ? `${entry.publicHolidayName || "Public holiday"}. ` : ""}{entry.reviewKind && <strong>{entry.reviewKind} · </strong>}{entry.exceptionNotes || "—"}</td>
+                      <td style={td}>{minutesToHours(entry.sourceWorkedMinutes)}</td><td style={td}><strong>{awaiting(entry)?"Pending":minutesToHours(entry.payableWorkedMinutes)}</strong></td>
+                      <td style={td}>{awaiting(entry)?"—":(entry.lateMinutes||0)+" min"}</td><td style={td}>{awaiting(entry)?"—":(entry.absenceMinutes||0)+" min"}</td>
+                      <td style={{ ...td, minWidth: "260px" }}>{entry.restDay ? "Rest day. " : ""}{entry.publicHoliday ? `${entry.publicHolidayName || "Public holiday"}. ` : ""}{entry.reviewKind && <strong>{entry.reviewKind} · </strong>}{entry.verifiedInterval && <div>Verified {formatTime(entry.verifiedInterval.start)} – {formatTime(entry.verifiedInterval.end)} · {entry.verifiedInterval.breakMinutes} min unpaid</div>}
+                        {selectedPeriod.duplicateExclusions?.filter(ex=>ex.workDate===entry.workDate).map(ex=><div key={ex.excluded}>Excluded copy · {ex.excluded}</div>)}
+                        {entry.exceptionNotes || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
