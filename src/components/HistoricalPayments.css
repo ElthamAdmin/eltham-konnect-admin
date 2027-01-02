@@ -1,0 +1,34 @@
+.hp{margin-top:18px;border-top:1px solid #ccdbe4;padding-top:16px;color:#23384c;font-size:14px;line-height:1.48;overflow-wrap:anywhere}
+.hp *{box-sizing:border-box}
+.hp .hp-title,.hp .hp-person{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+.hp h3{font-size:18px;color:#123f7a;margin:0}
+.hp p{margin:8px 0 12px}
+.hp button{background:#0c547d;color:white;border-radius:6px;border:0;cursor:pointer;font-weight:700;padding:9px 13px}
+.hp button:disabled{opacity:.57;cursor:default}
+.hp button.hp-link{background:#e5eff8;color:#104879;margin:3px 0}
+.hp button.hp-reverse{background:#913925}
+.hp .hp-row{margin:10px 0;border:1px solid #cadae7;border-radius:8px;overflow:hidden}
+.hp button.hp-person{background:#f0f6fc;width:100%;text-align:left;font-size:14px;color:#16467d;border-radius:0;padding:12px}
+.hp button.hp-person[aria-expanded=true]{background:#dfeffa}
+.hp .hp-person span:last-child{font-size:13px;color:#105955}
+.hp .hp-body{padding:15px}
+.hp fieldset{margin:12px 0 2px;border:0;padding:0;min-width:0}
+.hp .hp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px}
+.hp label{display:block;font-size:13px;font-weight:650;margin:9px 0;color:#284263}
+.hp select,.hp input:not([type=checkbox]),.hp textarea{display:block;width:100%;min-width:0;padding:10px 8px;border-radius:6px;border:1px solid #9bb3c7;color:#162d45;background:#fff;font-size:14px;font-family:inherit;margin-top:4px}
+.hp .hp-check{display:flex;align-items:flex-start;gap:8px}
+.hp input[type=checkbox]{flex:0 0 17px;width:17px;height:17px;margin:1px}
+.hp .hp-sub{font-size:13px;color:#425b70}
+.hp .hp-warn,.hp .hp-ok,.hp .hp-box{padding:12px;border-radius:6px;margin:10px 0}
+.hp .hp-box{background:#f4f8fb;border-left:3px solid #307aa7}
+.hp .hp-warn{background:#fff0da;color:#853805}
+.hp .hp-ok{background:#def6eb;color:#115749}
+.hp summary{color:#144b7d;font-weight:700;cursor:pointer}
+.hp .hp-trail{border-block:1px solid #dbe4ee;margin:12px 0;padding:10px 0}
+.hp article{padding:10px 0;font-size:13px;white-space:pre-wrap}
+.hp .hp-scroll{overflow:auto}
+.hp table{width:100%;border-collapse:collapse;font-size:13px}
+.hp td,.hp th{text-align:right;border:1px solid #d4e1e9;padding:7px;background:white;white-space:nowrap}
+.hp td:first-child,.hp th:first-child{text-align:left;white-space:normal}
+.hp :focus-visible{outline:3px solid #3489bf;outline-offset:1px}
+@media(max-width:560px){.hp .hp-body{padding:10px}.hp .hp-person span:first-child{width:100%}.hp .hp-sub{display:block;margin:6px 0}}

@@ -1,3 +1,4 @@
+import HistoricalPayments from "../components/HistoricalPayments";
 import { useEffect, useMemo, useState } from "react";
 import { jsPDF } from "jspdf";
 import { autoTable } from "jspdf-autotable";
@@ -4267,7 +4268,7 @@ function CashRegister({employees,accounts,onChange}) {
     finally{await load();setBusy(false)}
   };
   const edit=(name)=>({value:entry[name]||"",onChange:e=>setEntry({...entry,[name]:e.target.value}),style:inputStyle});
-  const load=async()=>{try{const r=await api.get("/api/payroll/cash-register");setRows(r.data.data)}catch{setMsg("Unable to load unposted cash. Check the backend deployment.")}};
+  const load=async()=>{try{const r=await api.get("/api/payroll/cash-register");setRows(r.data.data)}catch{setRows([]);setMsg("Could not refresh the cash register. Check again before posting.")}};
   useEffect(()=>{load()},[]);
   const save=async()=>{
     const person=employees.find(x=>x.employeeId===entry.employeeId),ac=accounts.find(x=>x.accountNumber===entry.account);
@@ -4299,5 +4300,6 @@ function CashRegister({employees,accounts,onChange}) {
     {rows.map(x=><p key={x.revision}><strong>{x.employeeName} · {x.period}</strong> · {x.day} · {x.accountName} · {formatCurrency(x.amount)} · {x.evidence} {x.funding ? <strong style={{color:"#12613f"}}>Cash posted · {x.funding.journal} · awaiting payroll</strong> : <><button type="button" style={primaryButtonStyle} disabled={busy} onClick={()=>fund(x)}>Post to clearing</button>{" "}<button type="button" disabled={busy} onClick={e=>{e.currentTarget.closest("section").querySelector("details").open=true; setEntry(x)}}>Correct</button></>}</p>)}
     {!!rows.length&&<div><strong>Cash not yet posted · {formatCurrency(rows.filter(x=>!x.funding).reduce((a,x)=>a+x.amount,0))}</strong>
       <p>In clearing awaiting payroll · {formatCurrency(rows.filter(x=>x.funding).reduce((a,x)=>a+x.amount,0))}</p></div>}
+    <HistoricalPayments refreshCash={load}/>
   </section>
 }

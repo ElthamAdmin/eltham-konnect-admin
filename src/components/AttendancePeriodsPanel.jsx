@@ -325,6 +325,7 @@ function AttendancePeriodsPanel({
 
       {held && <div role="status" style={warningBox}>
         <strong>Payroll on hold · {selectedPeriod.assistanceHold || selectedPeriod.dailyEntries.some(d=>d.reviewKind==="Unrecorded") ? "Assistance Confirmed – Hours Unrecorded" : "Duplicate requires a day review"}</strong>
+        {selectedPeriod.historicalJournal && <div>Cash settled separately · {selectedPeriod.historicalJournal}. Do not pay again. Hours remain unrecorded.</div>}
         <div>Scheduled hours and original punches are shown for reference. Payable time, absences and payroll treatment still need review.</div>
       </div>}
       {!selfService && user?.role==="Admin" && selectedPeriod && !error && (

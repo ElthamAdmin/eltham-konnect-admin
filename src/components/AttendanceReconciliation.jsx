@@ -110,7 +110,8 @@ export default function AttendanceReconciliation({period, reload, today}) {
         {permitted && <label>Review decision
           <select value={kind} disabled={busy} onChange={e=>setFields({...blank,kind:e.target.value})}>
             <option value="">Choose after checking the evidence</option>
-            {!date && (assistanceHold?<option value="Withdraw">{names.Withdraw}</option>:<option value="Declare">{names.Declare}</option>)}
+            {!date && period.historicalJournal && <option disabled>Settlement linked · review in Payroll</option>}
+            {!date && !period.historicalJournal && (assistanceHold?<option value="Withdraw">{names.Withdraw}</option>:<option value="Declare">{names.Declare}</option>)}
             {date && !period.reportedWorkDates?.includes(date) && !["Correction","Unrecorded"].includes(d?.reviewKind) && <option value="Unrecorded">{names.Unrecorded}</option>}
             {date && <option value="Correction">{names.Correction}</option>}
             {date && options.length>0 && <option value="Exclude">{names.Exclude}</option>}
